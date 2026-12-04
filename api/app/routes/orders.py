@@ -12,7 +12,6 @@ from ..models import (
     OrderStatus,
     ParsedEvent,
     ReviewItem,
-    ReviewStatus,
     Sale,
     SaleItem,
     Show,
@@ -82,33 +81,9 @@ def _loaded():
     )
 
 
-# When a sale has more than one open decision, the row acts on the one a person can settle
-# from the Orders page: the unknown item first, then a declined payment.
-_REVIEW_RANK = {
-    "unmatched_item": 0,
-    "insufficient_stock": 1,
-    "payment_declined": 2,
-    "decline_seen": 3,  # the stream showed the card declined; Whatnot's order has not said yet
-    "lot_won_twice": 4,  # the stream showed the lot won by two buyers
-}
-
-
 def _open_reviews(rows) -> dict[int, ReviewItem]:
     """sale id → the open review item waiting on it, for every sale of these orders (one query)."""
-    sale_ids = [s.id for o in rows for s in o.sales]
-    if not sale_ids:
-        return {}
-    items = db.session.scalars(
-        select(ReviewItem)
-        .where(ReviewItem.sale_id.in_(sale_ids), ReviewItem.status == ReviewStatus.open)
-        .order_by(ReviewItem.id)
-    ).all()
-    best: dict[int, ReviewItem] = {}
-    for r in items:
-        held = best.get(r.sale_id)
-        if held is None or _REVIEW_RANK.get(r.reason, 9) < _REVIEW_RANK.get(held.reason, 9):
-            best[r.sale_id] = r
-    return best
+    return orders.open_reviews(s.id for o in rows for s in o.sales)
 
 
 def _order_or_404(order_id: int) -> Order | None:

@@ -351,6 +351,36 @@ def settled_unnamed_ids(sales) -> set[int]:
     return {s.id for s in settled_unnamed_sales(Sale.id.in_(ids))}
 
 
+# When a sale has more than one open decision, a screen acts on the one a person can settle
+# from where they are (the Orders row, the show's sales): the unknown item first, then a
+# declined payment.
+REVIEW_RANK = {
+    "unmatched_item": 0,
+    "insufficient_stock": 1,
+    "payment_declined": 2,
+    "decline_seen": 3,  # the stream showed the card declined; Whatnot's order has not said yet
+    "lot_won_twice": 4,  # the stream showed the lot won by two buyers
+}
+
+
+def open_reviews(sale_ids) -> dict[int, ReviewItem]:
+    """sale id → the open review item waiting on it, the first by `REVIEW_RANK` (one query)."""
+    ids = [i for i in sale_ids if i is not None]
+    if not ids:
+        return {}
+    items = db.session.scalars(
+        select(ReviewItem)
+        .where(ReviewItem.sale_id.in_(ids), ReviewItem.status == ReviewStatus.open)
+        .order_by(ReviewItem.id)
+    ).all()
+    best: dict[int, ReviewItem] = {}
+    for r in items:
+        held = best.get(r.sale_id)
+        if held is None or REVIEW_RANK.get(r.reason, 9) < REVIEW_RANK.get(held.reason, 9):
+            best[r.sale_id] = r
+    return best
+
+
 def _waiting(order: Order, settled: set[int] | None = None) -> list[Sale]:
     """The order's standing sales that keep it from being paid: every one not paid or
     shipped, except a win settled with no product (`settled_unnamed_sales`). `settled` is

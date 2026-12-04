@@ -32,6 +32,7 @@ from ..services import (
     show_merge,
 )
 from ..services.whatnot import WhatnotError, connection, showend
+from ..services.whatnot import catalog as whatnot_catalog
 from ..services.whatnot import orders as whatnot_orders
 from ..services.whatnot import sync as whatnot_sync
 
@@ -418,9 +419,29 @@ def sales(show_id: int):
         .order_by(Sale.id)
     ).all()
     chat = sale_chat.around(rows)
+    # What a person can settle from this list, next to the chat: each sale's open question
+    # (a win with no product is named here, through Review's own resolve), whether Whatnot
+    # says it is paid with its product still to pick, and whether it is settled with none.
+    reviews = orders.open_reviews(s.id for s in rows)
+    to_pick = orders.to_pick_ids(s.id for s in rows)
+    settled = orders.settled_unnamed_ids(rows)
     retried = orders.paid_on_retry(rows)  # declined, then paid on a retry: not a decline
+    sale_mode.prime({show.id})
+    whatnot_catalog.prime_listings([s for s in rows if s.sku_id is None and s.external_order_id])
     return jsonify(
-        {"sales": [serializers.sale(s, chat[s.id], retried_by=retried.get(s.id)) for s in rows]}
+        {
+            "sales": [
+                serializers.sale(
+                    s,
+                    chat[s.id],
+                    review=reviews.get(s.id),
+                    to_pick=s.id in to_pick,
+                    not_ours=s.id in settled,
+                    retried_by=retried.get(s.id),
+                )
+                for s in rows
+            ]
+        }
     )
 
 

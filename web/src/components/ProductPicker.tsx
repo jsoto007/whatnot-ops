@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { AuthContext } from '../auth/context'
 import { useQuery } from '@tanstack/react-query'
 import { Modal } from './Modal'
@@ -43,8 +43,9 @@ export interface PickerTarget {
 /**
  * "Which product is “$1 BEAUTY PULLS #520”?" for one buyer's lot. The pick lands on that lot
  * alone unless the person ticks the box for the other lots of the show with the same title.
+ * `context`: what to keep in view while choosing (the show page passes what the winner said).
  */
-export function ProductPicker({ target, onClose, onDone }: { target: PickerTarget; onClose: () => void; onDone: (msg: string) => void | Promise<void> }) {
+export function ProductPicker({ target, context, onClose, onDone }: { target: PickerTarget; context?: ReactNode; onClose: () => void; onDone: (msg: string) => void | Promise<void> }) {
   const { sale, buyer, showDate, reviewId } = target
   // A lot whose title says the winner chooses ("CHOOSE ANY…") is a different product for every
   // winner: one product for all of them is never offered (the server refuses it too).
@@ -124,6 +125,7 @@ export function ProductPicker({ target, onClose, onDone }: { target: PickerTarge
       }
     >
       <div className="product-picker">
+        {context}
         <div className="sku-field">
           <span className="sku-label">Product</span>
           <SkuPicker skus={skus} value={skuId} onChange={setSkuId} label={`Product for ${buyer}'s ${lotText(sale)}`} />
