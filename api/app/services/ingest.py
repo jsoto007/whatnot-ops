@@ -141,6 +141,9 @@ def shop_channel(org_id: int) -> str | None:
     return (name or "").strip().removeprefix("@").strip() or None
 
 
+ADOPT_WITHIN = timedelta(hours=12)
+
+
 def get_or_create_show(
     org_id: int, show_key: str, started_at: datetime, url: str | None, channel: str | None = None
 ) -> Show:
@@ -155,8 +158,9 @@ def get_or_create_show(
             channel=channel,
         )
         .on_conflict_do_nothing(constraint="uq_shows_org_key")
+        .returning(Show.id)
     )
-    db.session.execute(stmt)
+    made = db.session.execute(stmt).scalar()
     show = db.session.scalar(
         select(Show).where(Show.organization_id == org_id, Show.show_key == show_key)
     )
@@ -165,6 +169,12 @@ def get_or_create_show(
         show.source_url = url
     if channel and not show.channel:
         show.channel = channel  # the first one read stays the recording's
+    # A new show starts with the shop's shelves, as they are now: not a recording first
+    # uploaded long after it began (a laptop's outbox), whose shelves stood as they were then.
+    if made is not None and datetime.now(UTC) - started_at < ADOPT_WITHIN:
+        from . import shelf_layouts
+
+        shelf_layouts.adopt(show)
     return show
 
 

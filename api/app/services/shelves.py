@@ -13,11 +13,11 @@ import re
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from ..db import db
-from ..models import ParsedEvent, Product, Sale, Show, ShowShelf, Sku
+from ..models import ParsedEvent, Product, Sale, ShelfLayout, ShelfUnit, Show, ShowShelf, Sku
 from . import sale_chat
 from .dashboard import STANDING
 
@@ -68,8 +68,18 @@ def _sources(show_ids) -> dict[int, int]:
         ):
             recordings[w].append(show_id)
     every = {i for i, _, _ in shows} | {i for ids in recordings.values() for i in ids}
+    # Laid out: spots with a product (what picks read), or shelving units, even empty ones
+    # (services/shelf_layouts.py writes both together).
     laid_out = set(
-        db.session.scalars(select(ShowShelf.show_id).where(ShowShelf.show_id.in_(every)).distinct())
+        db.session.scalars(
+            select(ShowShelf.show_id)
+            .where(ShowShelf.show_id.in_(every))
+            .union(
+                select(ShelfLayout.show_id)
+                .join(ShelfUnit, ShelfUnit.layout_id == ShelfLayout.id)
+                .where(ShelfLayout.show_id.in_(every))
+            )
+        )
     )
     out = {}
     for show_id, w, _ in shows:
@@ -94,7 +104,7 @@ def read(show: Show) -> list[dict]:
     return sorted(spots, key=lambda r: (r["spot"][0], int(r["spot"][1:])))
 
 
-def save(show: Show, lines: list[tuple[str, str]]) -> list[dict]:
+def save(show: Show, lines: list[tuple[str, str]], *, user_id: int | None = None) -> list[dict]:
     """Replace the show's layout. `lines` are (spot, product code) pairs as typed; all or
     nothing. Returns the new layout."""
     if len(lines) > MAX_SPOTS:
@@ -126,19 +136,12 @@ def save(show: Show, lines: list[tuple[str, str]]) -> list[dict]:
     twice = sorted({c for c in wanted.values() if len(found[c.lower()]) > 1})
     if twice:
         raise ShelfError(f"More than one product has the code {_few(twice)}.")
-    # The layout is the show's, whichever recording it was typed on: every one gets it.
-    ids = sale_chat.recordings_of(show)
-    # Two saves at once for one show: the second waits, then replaces (never a key clash).
-    db.session.execute(
-        select(Show.id).where(Show.id.in_(ids)).order_by(Show.id).with_for_update(key_share=True)
-    )
-    db.session.execute(delete(ShowShelf).where(ShowShelf.show_id.in_(ids)))
-    db.session.add_all(
-        ShowShelf(show_id=show_id, code=spot, sku_id=found[code.lower()][0])
-        for show_id in ids
-        for spot, code in wanted.items()
-    )
-    db.session.flush()
+    # The layout is the show's, whichever recording it was typed on: every one gets it, as
+    # shelving units (services/shelf_layouts.py), which also write what picks read.
+    from . import shelf_layouts
+
+    chosen = {spot: found[code.lower()][0] for spot, code in wanted.items()}
+    shelf_layouts.save_typed(show, chosen, user_id=user_id)
     return read(show)
 
 
@@ -166,7 +169,7 @@ def can_copy(show: Show) -> bool:
     return not _sources({show.id}) and _last_with_shelves(show) is not None
 
 
-def copy_last(show: Show) -> list[dict]:
+def copy_last(show: Show, *, user_id: int | None = None) -> list[dict]:
     """Lay this show's shelves out as the shop's last show had them: most shows use the same
     shelves. Only onto a show with no layout (nothing is overwritten), and only the spots
     whose product is still in use. Returns the new layout."""
@@ -175,15 +178,26 @@ def copy_last(show: Show) -> list[dict]:
     source = _last_with_shelves(show)
     if source is None:
         raise ShelfError("No earlier show has shelves to copy.")
-    lines = db.session.execute(
-        select(ShowShelf.code, Sku.code)
+    in_use = db.session.scalar(
+        select(ShowShelf.code)
         .join(Sku, Sku.id == ShowShelf.sku_id)
         .where(ShowShelf.show_id == source, Sku.active)
-        .order_by(ShowShelf.code)
-    ).all()
-    if not lines:
+        .limit(1)
+    )
+    if in_use is None:
         raise ShelfError("None of the last show's products is in use any more.")
-    return save(show, [(spot, code) for spot, code in lines])
+    # Its units as they stand, a product no longer in use left as an empty spot.
+    from . import shelf_layouts
+
+    shelf_layouts.copy(
+        show.organization_id,
+        source=db.session.get(Show, source),
+        target=show,
+        letters=None,
+        products=True,
+        user_id=user_id,
+    )
+    return read(show)
 
 
 def spots(show: Show) -> dict[str, tuple[int, str]]:

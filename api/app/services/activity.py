@@ -509,9 +509,13 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     ),
     "show.shelves": (
         "Laid out the shelves for a show",
+        lambda d, t: f"Laid out {d.get('spots', 0)} shelf spots for a show" + _copied(d),
+    ),
+    "shelves.saved": (
+        "Laid out the shop's shelves",
         lambda d, t: (
-            f"Laid out {d.get('spots', 0)} shelf spots for a show"
-            + (", copied from the last show" if d.get("copied") else "")
+            f"Laid out the shop's shelves: {d['units']} shelving units, "
+            f"{d.get('spots', 0)} spots with a product" + _copied(d)
         ),
     ),
     "device.created": ("Added a laptop", lambda d, t: f"Added laptop {_q(d['name'])}"),
@@ -648,6 +652,20 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     "ai.applied": ("Applied a suggestion", None),
 }
 UNKNOWN = "Made a change"
+
+
+def _copied(d: dict) -> str:
+    """Where copied shelving units came from (services/shelf_layouts.py)."""
+    copied = d.get("copied")
+    if copied is True:
+        return ", copied from the last show"
+    if copied in ("shop", "show"):
+        came = int(d.get("came", 0))
+        units = "1 unit" if came == 1 else f"{came} units"
+        return f", adding {units} from " + (
+            "the shop's shelves" if copied == "shop" else "another show"
+        )
+    return ""
 
 
 def describe(action: str, details: dict | None, target: str = "") -> str:

@@ -460,7 +460,7 @@ def ensure_recording(ws: WhatnotShow) -> Show | None:
     if ws.status != "ended" and datetime.now(UTC) - live_since < UNRECORDED_GRACE:
         return None
     key = f"wn:{ws.whatnot_id}"[:64]
-    db.session.execute(
+    made = db.session.execute(
         insert(Show)
         .values(
             organization_id=ws.organization_id,
@@ -471,10 +471,18 @@ def ensure_recording(ws: WhatnotShow) -> Show | None:
             whatnot_link="made",
         )
         .on_conflict_do_nothing(constraint="uq_shows_org_key")
-    )
-    return db.session.scalar(
+        .returning(Show.id)
+    ).scalar()
+    show = db.session.scalar(
         select(Show).where(Show.organization_id == ws.organization_id, Show.show_key == key)
     )
+    # A new show starts with the shop's shelves; not one made after it was over, whose
+    # shelves stood as they were then, not as the shop has them now.
+    if made is not None and show is not None and not showend.is_over(ws):
+        from .. import shelf_layouts
+
+        shelf_layouts.adopt(show)
+    return show
 
 
 # ---------- orders ----------

@@ -37,7 +37,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date
 
-from sqlalchemy import delete, exists, func, insert, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.exc import OperationalError
 
 from ..db import db
@@ -50,7 +50,6 @@ from ..models import (
     Sale,
     Show,
     ShowSaleMode,
-    ShowShelf,
     WhatnotLot,
     WhatnotShipment,
     WhatnotShow,
@@ -227,18 +226,10 @@ def _lock(ws: WhatnotShow, *, wait: bool) -> None:
 def _carry_settings(keeper: Show, gone: Show, mode_before: tuple[str, bool]) -> None:
     """The selling way and shelf layout in use stay in use: both are read from the oldest
     recording that has one, often the made show."""
-    from . import sale_mode, shelves
+    from . import sale_mode, shelf_layouts, shelves
 
     if shelves._sources([keeper.id]).get(keeper.id) == gone.id:
-        rows = db.session.execute(
-            select(ShowShelf.code, ShowShelf.sku_id).where(ShowShelf.show_id == gone.id)
-        ).all()
-        db.session.execute(delete(ShowShelf).where(ShowShelf.show_id == keeper.id))
-        if rows:
-            db.session.execute(
-                insert(ShowShelf),
-                [{"show_id": keeper.id, "code": c, "sku_id": k} for c, k in rows],
-            )
+        shelf_layouts.carry(gone.id, keeper.id, keeper.organization_id)
     db.session.execute(delete(ShowSaleMode).where(ShowSaleMode.show_id == gone.id))
     db.session.flush()
     db.session.expire(keeper)

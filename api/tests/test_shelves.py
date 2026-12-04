@@ -142,7 +142,13 @@ def test_a_new_show_copies_the_last_shows_shelves(app, client, world, sign_in):
     new = _another_show(world, app)
     url = f"/api/shows/{new}/shelves"
     got = client.get(url).get_json()
-    assert got == {"shelves": [], "canCopy": True}
+    assert got == {
+        "shelves": [],
+        "canCopy": True,
+        "layout": {"version": 0, "units": []},
+        "hasWins": False,
+        "typedSpots": [],
+    }
     # A winner's-pick show with no shelves says so on its page.
     assert client.get(f"/api/shows/{new}").get_json()["noShelves"] is True
     r = client.post(url + "/copy", headers=h)

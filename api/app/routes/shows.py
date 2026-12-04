@@ -28,6 +28,7 @@ from ..services import (
     recordings,
     sale_chat,
     sale_mode,
+    shelf_layouts,
     shelves,
     show_merge,
 )
@@ -288,7 +289,20 @@ def get_shelves(show_id: int):
     show = _show_or_404(show_id)
     if show is None:
         return jsonify({"error": "show not found"}), 404
-    return jsonify({"shelves": shelves.read(show), "canCopy": shelves.can_copy(show)})
+    wins = shelf_layouts.has_wins(show)
+    return jsonify(
+        {
+            "shelves": shelves.read(show),
+            "canCopy": shelves.can_copy(show),
+            # The shelving units (services/shelf_layouts.py); once the show has a win its
+            # spots are fixed.
+            "layout": shelf_layouts.show_layout(show),
+            "hasWins": wins,
+            # The spots a winner typed keep their product; null when the laptops' clocks cannot
+            # tell who typed what, and then every spot with a product keeps it.
+            "typedSpots": shelf_layouts.typed_spots(show) if wins else [],
+        }
+    )
 
 
 @bp.post("/<int:show_id>/shelves/copy")
@@ -299,7 +313,7 @@ def copy_shelves(show_id: int):
     if show is None:
         return jsonify({"error": "show not found"}), 404
     try:
-        layout = shelves.copy_last(show)
+        layout = shelves.copy_last(show, user_id=g.u.id)
     except shelves.ShelfError as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), e.status
@@ -329,7 +343,7 @@ def save_shelves(show_id: int):
     ):
         return jsonify({"error": "Send the shelf spots as a list of spot and product code."}), 400
     try:
-        layout = shelves.save(show, [(r["spot"], r["code"]) for r in given])
+        layout = shelves.save(show, [(r["spot"], r["code"]) for r in given], user_id=g.u.id)
     except shelves.ShelfError as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), e.status
@@ -343,6 +357,38 @@ def save_shelves(show_id: int):
     )
     db.session.commit()
     return jsonify({"shelves": layout})
+
+
+@bp.put("/<int:show_id>/shelves/layout")
+@require("review.act")
+def save_layout(show_id: int):
+    """Lay out the show's shelving units: {version, units}, the whole layout. Once the show
+    has a win its spots are fixed (409, in words)."""
+    show = _show_or_404(show_id)
+    if show is None:
+        return jsonify({"error": "show not found"}), 404
+    body = request.get_json(silent=True) or {}
+    version = body.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 0:
+        return jsonify({"error": "Send the version of the shelves you changed."}), 400
+    try:
+        layout = shelf_layouts.save_show(
+            show, shelf_layouts.parse(body.get("units")), version=version, user_id=g.u.id
+        )
+    except shelves.ShelfError as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), e.status
+    spots = sum(1 for u in layout["units"] for row in u["shelves"] for s in row if s["skuId"])
+    audit.record(
+        g.u.organization_id,
+        "show.shelves",
+        user=g.u,
+        target_type="show",
+        target_id=show.id,
+        details={"spots": spots, "units": len(layout["units"])},
+    )
+    db.session.commit()
+    return jsonify({"layout": layout})
 
 
 @bp.post("/<int:show_id>/mode")

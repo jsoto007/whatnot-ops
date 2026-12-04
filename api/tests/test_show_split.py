@@ -1094,6 +1094,30 @@ def test_the_shelves_and_selling_way_in_use_carry_on_in_the_second_show(app, sho
         assert sale_mode.of_show(db.session.get(Show, rec)) == ("listing", True)
 
 
+def test_the_second_show_keeps_the_shelving_units_as_they_stand(app, shop):
+    """Shelving units, not only the spots picks read: shelves and counts go on too."""
+    from app.services import shelf_layouts
+
+    _quiet(app, shop)
+    _two_shows(shop)
+    rec = _recording(app, shop, LINES, began=5 * H + 10 * M)
+    with app.app_context():
+        units = shelf_layouts.parse(
+            [{"letter": "B", "shelves": [[None], [None, {"skuId": shop["red"], "quantity": 1}]]}]
+        )
+        shelf_layouts.save_show(db.session.get(Show, rec), units, version=None, user_id=None)
+        db.session.commit()
+    run(app, rec)
+    _read(app, shop)
+    part = _parts(app)[1]
+    with app.app_context():
+        layout = shelf_layouts.show_layout(db.session.get(Show, part))
+        assert [
+            [(s["spot"], s["skuId"], s["quantity"]) for s in row]
+            for row in layout["units"][0]["shelves"]
+        ] == [[("B1", None, None)], [("B2", None, None), ("B3", shop["red"], 1)]]
+
+
 def test_deleting_one_half_waits_while_the_other_half_is_still_recording(app, shop):
     """The laptop uploads both halves under one key: the early half's data is not deleted
     while the late half still gets chat, and once a half's data is deleted, a late upload

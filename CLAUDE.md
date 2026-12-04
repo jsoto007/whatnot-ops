@@ -365,6 +365,23 @@ commands.
   winner typed in their own latest line after the win (never remembered as a
   name); a person applies it. Its own table, so saving never moves
   `Show.updated_at`.
+- **Shelving units** (`services/shelf_layouts.py`; tables `shelf_layouts`, `shelf_units`,
+  `shelf_spots`; Javier's calls 2026-12-04). A layout is the shop's own (`show_id` NULL,
+  `/api/shelves`, laid out before any show) or one show's. Units are lettered (the letter is
+  the unit's name: moving a unit on screen never changes a code); spots number on from the
+  top shelf down, left to right ("A7"), may be empty and may say how many were put there. A
+  new winner's-pick show takes a copy of the shop's when it is made (`adopt`, from ingest and
+  the made show; never a show already over or a recording first uploaded 12 h late); the
+  shop's later changes never reach a show that began. Only `shelf_layouts` writes a layout,
+  and every write puts a show's spots that hold a product into `show_shelves` in the same
+  transaction: picks keep reading only that (`shelves.spots` / `said`), and `shelves._sources`
+  counts a show with units as laid out. A save names the version it read (409 when stale).
+  **Once a show has a win its spots are fixed** (`locked_changes`): no spot goes away or moves
+  to another shelf (numbers never shift), and a spot a winner typed after their win keeps the
+  product it had (an empty one may get one: a layout finished late); when the clocks cannot
+  tell who typed what, no spot's product changes. Copying never overwrites: a unit keeps its
+  letter when free, else takes the next one; a product no longer in use comes as an empty
+  spot. Merges and splits carry the units (`carry`).
 - **Whatnot shipments** (`services/shipments.py`, `POST /api/ingest/shipments`,
   `extension/src/shipments/`): after a show the host opens Seller Hub →
   Shipments, picks the show in Whatnot's show filter and presses "Send
