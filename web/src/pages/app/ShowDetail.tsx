@@ -5,7 +5,8 @@ import { useAuth } from '../../auth/useAuth'
 import { DeleteLaptopData } from '../../components/DeleteLaptopData'
 import { MergeShows } from '../../components/MergeShows'
 import { LiveGaps } from '../../components/LiveGaps'
-import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleMode, type SaleStatus, type Shelf, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
+import { ShelfEditor } from '../../components/shelves/ShelfEditor'
+import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
 import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
 import { ProductPicker } from '../../components/ProductPicker'
@@ -225,79 +226,17 @@ export function ShowDetail() {
 }
 
 /**
- * Optional, per show: where each product sits. A winner who types a spot ("B4") in chat gets
- * that product suggested in Review; a person still decides (api/app/services/shelves.py).
+ * Optional, per show: where each product sits, as shelving units (components/shelves). A winner who
+ * types a spot ("B4") in chat gets that product suggested in Review; a person still decides
+ * (api/app/services/shelves.py). A new winner's-pick show starts with a copy of the shop's shelves.
  */
 function ShelvesTab({ showId, canEdit }: { showId: string; canEdit: boolean }) {
-  const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['shelves', showId], queryFn: () => apiGet<{ shelves: Shelf[]; canCopy?: boolean }>(`/api/shows/${showId}/shelves`) })
-  const [text, setText] = useState<string | null>(null)
-  const save = useMutation({
-    mutationFn: (shelves: { spot: string; code: string }[]) => api<{ shelves: Shelf[] }>('POST', `/api/shows/${showId}/shelves`, { shelves }),
-    onSuccess: (r) => {
-      qc.setQueryData(['shelves', showId], r)
-      setText(null)
-      // A shelf code names the product: sales, tiles, stock and the review badge all move.
-      void invalidateSales(qc, ['shelves'])
-    },
-  })
-  const copy = useMutation({
-    mutationFn: () => api<{ shelves: Shelf[]; canCopy?: boolean }>('POST', `/api/shows/${showId}/shelves/copy`, {}),
-    onSuccess: (r) => {
-      qc.setQueryData(['shelves', showId], r)
-      setText(null)
-      // A shelf code names the product: sales, tiles, stock and the review badge all move.
-      void invalidateSales(qc, ['shelves'])
-    },
-  })
-  const rows = q.data?.shelves ?? []
-  const typed = text ?? rows.map((r) => `${r.spot} ${r.code}`).join('\n')
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault()
-    const lines = typed.split('\n').map((l) => l.trim().split(/\s+/)).filter((w) => w[0])
-    save.mutate(lines.map(([spot = '', ...code]) => ({ spot, code: code.join(' ') })))
-  }
   return (
-    <div className="card" data-testid="shelves">
-      <p className="muted small">Optional. Where each product sits for this show: when a winner types a spot like B4 in chat, Review suggests that product. A person still decides.</p>
-      {rows.length > 0 ? (
-        <table className="table">
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.spot}>
-                <td>
-                  <b>{r.spot}</b>
-                </td>
-                <td>{r.name}</td>
-                <td className="muted small">{r.code}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="muted">{q.isPending ? 'Loading…' : q.isError ? '' : 'No shelves laid out for this show.'}</p>
-      )}
-      {q.isError && <p className="form-error">{(q.error as Error).message}</p>}
-      {/* Only once the saved layout is known: a save before that would wipe it. */}
-      {canEdit && q.isSuccess && (
-        <form onSubmit={submit}>
-          <label className="field">
-            <span>One spot per line: the spot, then the product code</span>
-            <textarea rows={8} value={typed} onChange={(e) => setText(e.target.value)} placeholder={'A1 RED\nB4 BLU-1'} aria-label="Shelf spots" />
-          </label>
-          <button className="btn primary" disabled={save.isPending}>
-            Save shelves
-          </button>
-          {q.data?.canCopy && (
-            <button type="button" className="btn" disabled={copy.isPending} onClick={() => copy.mutate()} data-testid="copy-shelves">
-              Copy from the last show
-            </button>
-          )}
-          {save.isError && <p className="form-error">{(save.error as Error).message}</p>}
-          {copy.isError && <p className="form-error">{(copy.error as Error).message}</p>}
-        </form>
-      )}
-    </div>
+    <ShelfEditor
+      scope={{ kind: 'show', showId }}
+      canEdit={canEdit}
+      intro="This show's own shelves. When a winner types a spot like B4 in chat, Review suggests that product; a person still decides. Changing the shop's shelves never changes them."
+    />
   )
 }
 

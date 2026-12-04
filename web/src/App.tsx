@@ -31,6 +31,7 @@ const Reset = lazyPage(() => import('./pages/Password'), 'Reset')
 const Buyers = lazyPage(() => import('./pages/app/Buyers'), 'Buyers')
 const BuyerPage = lazyPage(() => import('./pages/app/Buyers'), 'BuyerPage')
 const Inventory = lazyPage(() => import('./pages/app/Inventory'), 'Inventory')
+const Shelves = lazyPage(() => import('./pages/app/Shelves'), 'Shelves')
 const Giveaways = lazyPage(() => import('./pages/app/Giveaways'), 'Giveaways')
 const Orders = lazyPage(() => import('./pages/app/Orders'), 'Orders')
 const OrderDetail = lazyPage(() => import('./pages/app/Orders'), 'OrderDetail')
@@ -113,6 +114,7 @@ export function App() {
               <Route path="buyers/:name" element={<BuyerPage />} />
               <Route path="inventory" element={<Inventory />} />
               <Route path="inventory/whatnot" element={<WhatnotListings />} />
+              <Route path="inventory/shelves" element={<Shelves />} />
               <Route path="products" element={<Products />} />
               <Route element={<RequirePermission permission="review.act" />}>
                 <Route path="review" element={<Review />} />

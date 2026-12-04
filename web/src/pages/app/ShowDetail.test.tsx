@@ -177,74 +177,17 @@ test('Parse now says so when the show is already being parsed (409)', async () =
   expect(await screen.findByTestId('parse-error')).toHaveTextContent(busy)
 })
 
-test('a manager lays out the shelves; the page lists them by spot', async () => {
-  const saved: unknown[] = []
-  const layout = [{ spot: 'B4', skuId: 4, code: 'HOLO', name: 'Holo slab Charizard' }]
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url.endsWith('/shelves') && init?.method === 'POST') {
-        saved.push(JSON.parse(String(init.body)))
-        return new Response(JSON.stringify({ shelves: layout }), { status: 200 })
-      }
-      if (url.endsWith('/shelves')) return new Response(JSON.stringify({ shelves: [] }), { status: 200 })
-      if (url === '/api/shows/3') {
-        const show = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
-        return new Response(JSON.stringify({ show, stats: {} }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }),
-  )
-  const manager = { ...auth, can: () => true }
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
-    <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={manager}>
-        <MemoryRouter initialEntries={['/app/shows/3?tab=shelves']}>
-          <Routes>
-            <Route path="/app/shows/:id" element={<ShowDetail />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
-  )
-  expect(await screen.findByText('No shelves laid out for this show.')).toBeInTheDocument()
-  // The header reads in the shop's zone, like every other time on the page (live show, 2026-11-13).
-  expect(await screen.findByText(/^Started 11:29\sPM/)).toBeInTheDocument()
-  fireEvent.change(screen.getByRole('textbox', { name: 'Shelf spots' }), { target: { value: ' b4  HOLO \n\n' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
-  expect(await screen.findByText('Holo slab Charizard')).toBeInTheDocument()
-  expect(saved).toEqual([{ shelves: [{ spot: 'b4', code: 'HOLO' }] }])
-  expect(screen.getByRole('textbox', { name: 'Shelf spots' })).toHaveValue('B4 HOLO')
-})
+const showRow = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
+const spot = (code: string, over: Record<string, unknown> = {}) => ({ spot: code, number: Number(code.slice(1)), skuId: null, code: null, name: null, inUse: false, quantity: null, ...over })
+const holo = { skuId: 4, code: 'HOLO', name: 'Holo slab Charizard', inUse: true }
+const products = [{ id: 1, name: 'Holo slab', notes: null, active: true, skus: [{ id: 4, productId: 1, code: 'HOLO', name: 'Charizard', active: true, available: 3, onHand: 3, reserved: 0, aliases: [] }] }]
 
-test("a winner's-pick show with no shelves says so, and can copy the last show's", async () => {
-  const layout = [{ spot: 'B4', skuId: 4, code: 'HOLO', name: 'Holo slab Charizard' }]
-  const posts: string[] = []
-  let copied = false
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url.endsWith('/shelves/copy') && init?.method === 'POST') {
-        posts.push(url)
-        copied = true
-        return new Response(JSON.stringify({ shelves: layout, canCopy: false }), { status: 200 })
-      }
-      if (url.endsWith('/shelves')) return new Response(JSON.stringify({ shelves: copied ? layout : [], canCopy: !copied }), { status: 200 })
-      if (url === '/api/shows/3') {
-        const show = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
-        return new Response(JSON.stringify({ show, stats: {}, noShelves: !copied }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }),
-  )
+function mountShelves(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
+  return render(
     <QueryClientProvider client={qc}>
       <AuthContext.Provider value={{ ...auth, can: () => true }}>
-        <MemoryRouter initialEntries={['/app/shows/3']}>
+        <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/app/shows/:id" element={<ShowDetail />} />
           </Routes>
@@ -252,33 +195,107 @@ test("a winner's-pick show with no shelves says so, and can copy the last show's
       </AuthContext.Provider>
     </QueryClientProvider>,
   )
-  const warning = await screen.findByTestId('no-shelves')
-  expect(warning).toHaveTextContent('This show has no shelves laid out.')
+}
+
+test('a show with no shelves says so; a manager lays out a unit, a product and its count', async () => {
+  const saved: unknown[] = []
+  let layout = { version: 0, units: [] as unknown[] }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
+      if (url === '/api/shows/3/shelves/layout' && init?.method === 'PUT') {
+        saved.push(JSON.parse(String(init.body)))
+        layout = { version: 1, units: [{ letter: 'A', shelves: [[spot('A1'), spot('A2', { ...holo, quantity: 2 }), spot('A3'), spot('A4')]] }] }
+        return new Response(JSON.stringify({ layout }), { status: 200 })
+      }
+      if (url === '/api/shows/3/shelves') return new Response(JSON.stringify({ shelves: [], canCopy: false, layout, hasWins: false, typedSpots: [] }), { status: 200 })
+      if (url === '/api/products') return new Response(JSON.stringify({ products }), { status: 200 })
+      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {}, noShelves: layout.units.length === 0 }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  mountShelves('/app/shows/3')
+  // The header reads in the shop's zone, like every other time on the page (live show, 2026-11-13).
+  expect(await screen.findByText(/^Started 11:29\sPM/)).toBeInTheDocument()
+  expect(await screen.findByTestId('no-shelves')).toHaveTextContent('This show has no shelves laid out.')
   fireEvent.click(screen.getByRole('button', { name: 'Lay out the shelves' }))
-  fireEvent.click(await screen.findByTestId('copy-shelves'))
-  expect(await screen.findByText('Holo slab Charizard')).toBeInTheDocument()
-  expect(posts).toEqual(['/api/shows/3/shelves/copy'])
-  expect(screen.queryByTestId('copy-shelves')).toBeNull()
+  expect(await screen.findByText(/No shelving units yet/)).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add unit' }))
+  // A new unit: one shelf of four spots, numbered from the top shelf, left to right.
+  expect(screen.getAllByRole('button', { name: /^A\d: empty/ }).map((b) => b.getAttribute('aria-label')?.slice(0, 2))).toEqual(['A1', 'A2', 'A3', 'A4'])
+  fireEvent.click(screen.getByRole('button', { name: 'A2: empty, add a product' }))
+  const box = await screen.findByRole('combobox', { name: 'Product on spot A2' })
+  fireEvent.focus(box)
+  fireEvent.change(box, { target: { value: 'holo' } })
+  fireEvent.click(await screen.findByRole('option', { name: /Holo slab/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'One more' }))
+  fireEvent.click(screen.getByRole('button', { name: 'One more' }))
+  expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
+  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
+
+  expect(await screen.findByRole('button', { name: 'A2: Holo slab Charizard, 2 on the spot' })).toBeInTheDocument()
+  // The whole layout, with the version it read: an empty spot carries no count.
+  expect(saved).toEqual([{ version: 0, units: [{ letter: 'A', shelves: [[null, { skuId: 4, quantity: 2 }, null, null]] }] }])
+  expect(screen.getByTestId('shelf-version')).toHaveTextContent('SAVED · V1')
 })
 
-test('the shelves form waits for the saved layout: a failed read offers no save that would wipe it', async () => {
+test("copying units says beforehand which letter each will have, and the server's answer is shown", async () => {
+  const posts: unknown[] = []
+  const shopLayout = {
+    version: 2,
+    units: [
+      { letter: 'A', shelves: [[spot('A1', holo), spot('A2')], [spot('A3')]] },
+      { letter: 'C', shelves: [[spot('C1')]] },
+    ],
+  }
+  let layout = { version: 1, units: [{ letter: 'A', shelves: [[spot('A1')]] }, { letter: 'B', shelves: [[spot('B1')]] }] }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
+      if (url === '/api/shelves/copy' && init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)))
+        layout = { version: 2, units: [...layout.units, { letter: 'D', shelves: [[spot('D1'), spot('D2')], [spot('D3')]] }, { letter: 'C', shelves: [[spot('C1')]] }] }
+        return new Response(JSON.stringify({ layout, came: 2 }), { status: 200 })
+      }
+      if (url === '/api/shelves/sources') {
+        const sources = [
+          { kind: 'shop', units: 2, letters: ['A', 'C'] },
+          { kind: 'show', showId: 2, date: '2026-11-10', title: 'Tech Drop', units: 1, letters: ['B'] },
+        ]
+        return new Response(JSON.stringify({ sources }), { status: 200 })
+      }
+      if (url === '/api/shelves') return new Response(JSON.stringify({ layout: shopLayout }), { status: 200 })
+      if (url === '/api/shows/3/shelves') return new Response(JSON.stringify({ shelves: [], canCopy: false, layout, hasWins: false, typedSpots: [] }), { status: 200 })
+      if (url === '/api/products') return new Response(JSON.stringify({ products }), { status: 200 })
+      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {} }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  mountShelves('/app/shows/3?tab=shelves')
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy units…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Copy shelving units' })
+  // The shop's units come ticked; A is taken here, so it will be D; C keeps its letter.
+  expect(await within(dialog).findByText('2 shelves · 3 spots')).toBeInTheDocument()
+  expect(within(dialog).getByTestId('copy-preview')).toHaveTextContent('A → DC → C')
+  fireEvent.click(within(dialog).getByRole('radio', { name: 'Shelves only, spots empty' }))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Copy 2 units' }))
+  expect(await screen.findByText('Copied 2 units: A → D, C.')).toBeInTheDocument()
+  expect(posts).toEqual([{ from: 'shop', to: 3, letters: ['A', 'C'], products: false }])
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('region', { name: 'Unit D' })).toBeInTheDocument()
+})
+
+test('a failed shelves read offers nothing that would save over the saved layout', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => (url.endsWith('/shelves') ? new Response(JSON.stringify({ error: 'Something went wrong.' }), { status: 500 }) : new Response('{}', { status: 404 }))),
   )
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
-    <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={{ ...auth, can: () => true }}>
-        <MemoryRouter initialEntries={['/app/shows/3?tab=shelves']}>
-          <Routes>
-            <Route path="/app/shows/:id" element={<ShowDetail />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
-  )
+  mountShelves('/app/shows/3?tab=shelves')
   expect(await screen.findByText('Something went wrong.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Add unit' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Save shelves' })).toBeNull()
 })
 

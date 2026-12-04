@@ -68,6 +68,30 @@
   --tier-copper: #b8733a;
   --tier-ink: #ffffff;
 
+  /* Shelving units ("night blueprint", Javier's call 2026-12-04): a dark board drawn in blue
+     lines, inside the light app. Used only by styles/shelves.css. */
+  --shelf-bg: #06183a;
+  --shelf-panel: rgba(10, 34, 80, 0.88);
+  --shelf-grid: rgba(111, 168, 255, 0.12);
+  --shelf-grid-fine: rgba(111, 168, 255, 0.05);
+  --shelf-line: #6fa8ff;
+  --shelf-line-soft: rgba(111, 168, 255, 0.5);
+  --shelf-line-faint: rgba(111, 168, 255, 0.3);
+  --shelf-fill: rgba(111, 168, 255, 0.07);
+  --shelf-fill-strong: rgba(111, 168, 255, 0.18);
+  --shelf-face-top: rgba(111, 168, 255, 0.12);
+  --shelf-face-side: rgba(111, 168, 255, 0.22);
+  --shelf-ink: #eaf2ff;
+  --shelf-ink-muted: #a9c1e8;
+  --shelf-ink-faint: #8da3c7;
+  --shelf-accent: #9cc4ff;
+  --shelf-amber: #ffc56b;
+  --shelf-amber-ink: #ffe2b0;
+  --shelf-amber-fill: rgba(255, 197, 107, 0.08);
+  --shelf-danger-ink: #ff9a90;
+  --shelf-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  --shelf-depth: 18px; /* how deep the cabinets' 3D top and side are drawn */
+
   --radius-s: 10px;
   --radius-m: 16px;
   --radius-l: 26px;
@@ -96,6 +120,8 @@
   --font: 15px/1.5 var(--font-family);
   /* The order slips' rounded type: the shop's printed sheet is set in Comfortaa. */
   --font-slip: 'Comfortaa', var(--font-family);
+  /* Shelf spot codes ("A7") and counts: fixed-width digits, from the system (no web font). */
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
   --motion: 160ms ease;
   --ease-glass: cubic-bezier(0.2, 0.8, 0.2, 1);
   --motion-slide: 380ms var(--ease-glass);
