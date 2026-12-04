@@ -26,6 +26,7 @@ const GROUPS: { title: string; items: { to: string; label: string; permission: s
     items: [
       { to: '/app/inventory', label: 'Inventory', permission: 'inventory.view', icon: 'inventory' },
       { to: '/app/products', label: 'Products', permission: 'inventory.view', icon: 'products' },
+      { to: '/app/shelves', label: 'Shelves', permission: 'shows.view', icon: 'shelves' },
     ],
   },
   {

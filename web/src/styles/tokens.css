@@ -91,6 +91,29 @@
   --shelf-danger-ink: #ff9a90;
   --shelf-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
   --shelf-depth: 18px; /* how deep the cabinets' 3D top and side are drawn */
+  /* The design's other shades of the same blue, by where they are used. */
+  --shelf-cabinet: rgba(6, 24, 58, 0.6);
+  --shelf-dialog: #0a2250;
+  --shelf-dialog-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  --shelf-dim: rgba(111, 168, 255, 0.75); /* the dimension line over a cabinet */
+  --shelf-line-swatch: rgba(111, 168, 255, 0.55);
+  --shelf-line-dash: rgba(111, 168, 255, 0.45); /* dashed buttons, the chip, the search box */
+  --shelf-line-edge: rgba(111, 168, 255, 0.4); /* the copy dialog's edge and close button */
+  --shelf-line-quiet: rgba(111, 168, 255, 0.35); /* an empty spot, the spot panel's edge */
+  --shelf-line-low: rgba(111, 168, 255, 0.25); /* a choice not taken */
+  --shelf-line-option: rgba(111, 168, 255, 0.22);
+  --shelf-btn: rgba(111, 168, 255, 0.1);
+  --shelf-fill-soft: rgba(111, 168, 255, 0.08);
+  --shelf-fill-arrive: rgba(111, 168, 255, 0.06);
+  --shelf-fill-option: rgba(111, 168, 255, 0.04);
+  --shelf-fill-picked: rgba(111, 168, 255, 0.16);
+  --shelf-fill-chosen: rgba(111, 168, 255, 0.14);
+  --shelf-ring: rgba(111, 168, 255, 0.22);
+  --shelf-retired-fill: rgba(169, 193, 232, 0.06);
+  --shelf-retired-line: rgba(169, 193, 232, 0.45);
+  --shelf-amber-line: rgba(255, 197, 107, 0.5);
+  --shelf-amber-line-soft: rgba(255, 197, 107, 0.45);
+  --shelf-danger-line: rgba(255, 154, 144, 0.5);
 
   --radius-s: 10px;
   --radius-m: 16px;
@@ -120,8 +143,10 @@
   --font: 15px/1.5 var(--font-family);
   /* The order slips' rounded type: the shop's printed sheet is set in Comfortaa. */
   --font-slip: 'Comfortaa', var(--font-family);
-  /* Shelf spot codes ("A7") and counts: fixed-width digits, from the system (no web font). */
-  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  /* Shelf spot codes ("A7") and counts: JetBrains Mono, as the approved shelves design. */
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  /* The shelves page is set in Inter, as its design (the app's own stack puts the system font first). */
+  --shelf-font: 'Inter', system-ui, sans-serif;
   --motion: 160ms ease;
   --ease-glass: cubic-bezier(0.2, 0.8, 0.2, 1);
   --motion-slide: 380ms var(--ease-glass);

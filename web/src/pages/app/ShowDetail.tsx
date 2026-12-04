@@ -5,7 +5,6 @@ import { useAuth } from '../../auth/useAuth'
 import { DeleteLaptopData } from '../../components/DeleteLaptopData'
 import { MergeShows } from '../../components/MergeShows'
 import { LiveGaps } from '../../components/LiveGaps'
-import { ShelfEditor } from '../../components/shelves/ShelfEditor'
 import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
 import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
@@ -18,9 +17,9 @@ import { WhatnotOrders } from './WhatnotOrders'
 import { invalidateSales, invalidateShow } from '../../lib/invalidate'
 
 const KIND_LABEL: Record<string, string> = { sale: 'Sale', claim: 'Claim', gift: 'Gift', cancel: 'Cancel', payment_failed: 'Payment failed', no_pick: 'No winner', listing: 'Listing', chatter: 'Chatter' }
-const TABS = ['sales', 'walkaways', 'payments', 'shelves', 'events', 'messages', 'analytics'] as const
+const TABS = ['sales', 'walkaways', 'payments', 'events', 'messages', 'analytics'] as const
 type Tab = (typeof TABS)[number]
-const TAB_LABEL: Record<Tab, string> = { sales: 'Sales', walkaways: 'Walked away', payments: 'Payments', shelves: 'Shelves', events: 'Parsed lines', messages: 'Chat', analytics: 'Analytics' }
+const TAB_LABEL: Record<Tab, string> = { sales: 'Sales', walkaways: 'Walked away', payments: 'Payments', events: 'Parsed lines', messages: 'Chat', analytics: 'Analytics' }
 
 /** One show on Whatnot is more than one show here: say so, link the others, offer the merge. */
 function SplitWarning({ split, showId, canMerge, onMerge }: { split: ShowSplit; showId: string; canMerge: boolean; onMerge: () => void }) {
@@ -68,8 +67,7 @@ export function ShowDetail() {
 
   const t = dash.data?.tiles
   const s = show.data?.show
-  // Shelf spots are how a winner picks in chat: a show that sells one product per listing has none.
-  const tabs = TABS.filter((k) => k !== 'shelves' || s?.saleMode !== 'listing')
+  const tabs = TABS
   const tab = tabs.includes(asked) ? asked : 'sales'
   const list = sales.data?.sales ?? []
   const walkaways = dash.data?.winnersWithoutPurchase ?? []
@@ -175,12 +173,10 @@ export function ShowDetail() {
 
       <LiveGaps gaps={show.data?.liveGaps ?? []} />
       {!!show.data?.clockProblems?.length && <ClockWarning problems={show.data.clockProblems} />}
-      {show.data?.noShelves && tab !== 'shelves' && (
+      {show.data?.noShelves && (
         <div className="card small warn-card" role="status" data-testid="no-shelves">
-          <b>This show has no shelves laid out.</b> Winners pick by typing a shelf spot, so no pick can be read until they are.{' '}
-          <button type="button" className="link" onClick={() => setTab('shelves')}>
-            Lay out the shelves
-          </button>
+          <b>This show has no shelves laid out.</b> Winners pick by typing a shelf spot, so no pick can be read until they are. Every show uses the shop&apos;s shelves.{' '}
+          <Link to="/app/shelves">Lay out the shelves</Link>
         </div>
       )}
       {t && <Kpis t={t} label="This show" />}
@@ -205,7 +201,6 @@ export function ShowDetail() {
           {can('orders.reconcile') ? <Reconcile showId={id} /> : <p className="card muted">Only owners and managers can reconcile payments.</p>}
         </>
       )}
-      {tab === 'shelves' && <ShelvesTab showId={id} canEdit={can('review.act')} />}
       {tab === 'events' && <EventsTab showId={id} />}
       {tab === 'messages' && <MessagesTab showId={id} />}
       {tab === 'analytics' && dash.data && (
@@ -222,21 +217,6 @@ export function ShowDetail() {
         </>
       )}
     </section>
-  )
-}
-
-/**
- * Optional, per show: where each product sits, as shelving units (components/shelves). A winner who
- * types a spot ("B4") in chat gets that product suggested in Review; a person still decides
- * (api/app/services/shelves.py). A new winner's-pick show starts with a copy of the shop's shelves.
- */
-function ShelvesTab({ showId, canEdit }: { showId: string; canEdit: boolean }) {
-  return (
-    <ShelfEditor
-      scope={{ kind: 'show', showId }}
-      canEdit={canEdit}
-      intro="This show's own shelves. When a winner types a spot like B4 in chat, Review suggests that product; a person still decides. Changing the shop's shelves never changes them."
-    />
   )
 }
 

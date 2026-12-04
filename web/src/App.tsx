@@ -114,8 +114,8 @@ export function App() {
               <Route path="buyers/:name" element={<BuyerPage />} />
               <Route path="inventory" element={<Inventory />} />
               <Route path="inventory/whatnot" element={<WhatnotListings />} />
-              <Route path="inventory/shelves" element={<Shelves />} />
               <Route path="products" element={<Products />} />
+              <Route path="shelves" element={<Shelves />} />
               <Route element={<RequirePermission permission="review.act" />}>
                 <Route path="review" element={<Review />} />
                 <Route path="review/:showId" element={<Review />} />

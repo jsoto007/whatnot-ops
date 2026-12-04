@@ -2,63 +2,52 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ApiError, api, apiGet } from '../../lib/api'
 import { fmtLongDate, plural } from '../../lib/format'
-import { LETTERS, arrivals, fetchShelves, shelvesKey, type CopySource, type ShelfLayout, type ShelfScope } from '../../lib/shelves'
+import { LETTERS, arrivals, fetchShowLayout, type CopySource, type ShelfLayout } from '../../lib/shelves'
 import { Modal } from '../Modal'
 
 type From = 'shop' | number
 
+const and = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
+
 /**
- * Copy shelving units into this layout, from the shop's or any show's: all of them or some,
- * with their products or as empty shelves. Copied units are added next to the ones here and
- * nothing here changes; the preview says which letter each one will have, as the server
- * decides it (lib/shelves.ts arrivals, checked against the layout that comes back).
+ * Copy shelving units into the shop's shelves (the only layout people edit), from a show's or
+ * from the shop's own (to make another unit like one): all of them or some, with their products
+ * or as empty shelves. Copied units are added next to the ones there and nothing there changes;
+ * the preview says which letter each one will have, as the server decides it (lib/shelves.ts
+ * arrivals, checked against the layout that comes back).
  */
-export function CopyUnits({
-  target,
-  targetLetters,
-  onClose,
-  onDone,
-}: {
-  target: ShelfScope
-  targetLetters: string[]
-  onClose: () => void
-  onDone: (layout: ShelfLayout, moved: { from: string; to: string }[]) => void
-}) {
+export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; onClose: () => void; onDone: (layout: ShelfLayout, moved: { from: string; to: string }[]) => void }) {
   const sources = useQuery({ queryKey: ['shelves', 'sources'], queryFn: () => apiGet<{ sources: CopySource[] }>('/api/shelves/sources') })
   const offered = (sources.data?.sources ?? []).filter((s) => s.units > 0)
   const [picked, setPicked] = useState<From | null>(null)
-  const from: From | null = picked ?? (offered[0] ? (offered[0].kind === 'shop' ? 'shop' : offered[0].showId!) : null)
+  // A show's units first: copying the shop's own is for making another unit like one.
+  const first = offered.find((s) => s.kind === 'show') ?? offered[0]
+  const from: From | null = picked ?? (first ? (first.kind === 'shop' ? 'shop' : first.showId!) : null)
   const source = offered.find((s) => (s.kind === 'shop' ? from === 'shop' : s.showId === from))
-  const scope: ShelfScope | null = from === null ? null : from === 'shop' ? { kind: 'shop' } : { kind: 'show', showId: String(from) }
-  const detail = useQuery({ queryKey: scope ? shelvesKey(scope) : ['shelves', 'none'], queryFn: () => fetchShelves(scope!), enabled: scope !== null })
+  const detail = useQuery({ queryKey: ['shelves', 'show', from], queryFn: () => fetchShowLayout(from as number), enabled: typeof from === 'number' })
+  const sourceLayout = from === 'shop' ? current : detail.data
   // Unticked letters per source; everything is ticked at first.
   const [off, setOff] = useState<Record<string, string[]>>({})
   const [products, setProducts] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const target = current.units.map((u) => u.letter)
   const letters = source?.letters ?? []
   const skipped = off[String(from)] ?? []
   // In the source's own order: the server copies them in that order.
   const chosen = letters.filter((x) => !skipped.includes(x))
-  const plan = arrivals(chosen, targetLetters)
-  const room = LETTERS.length - targetLetters.length
+  const plan = arrivals(chosen, target)
+  const room = LETTERS.length - target.length
   const toggle = (letter: string) => setOff((o) => ({ ...o, [String(from)]: skipped.includes(letter) ? skipped.filter((x) => x !== letter) : [...skipped, letter] }))
   const sizeOf = (letter: string) => {
-    const unit = detail.data?.layout.units.find((u) => u.letter === letter)
+    const unit = sourceLayout?.units.find((u) => u.letter === letter)
     return unit ? `${plural(unit.shelves.length, 'shelf', 'shelves')} · ${plural(unit.shelves.flat().length, 'spot', 'spots')}` : ''
   }
-  const here = target.kind === 'shop' ? "the shop's shelves" : 'this show'
-  const nameOf = (s: CopySource) =>
-    s.kind === 'shop' ? "The shop's shelves" : target.kind === 'show' && String(s.showId) === target.showId ? 'This show' : [s.date ? fmtLongDate(s.date) : '', s.title].filter(Boolean).join(' · ')
+  const nameOf = (s: CopySource) => (s.kind === 'shop' ? "The shop's layout" : [s.date ? fmtLongDate(s.date) : '', s.title].filter(Boolean).join(' · ') || 'A show')
+  const renamed = (plan ?? []).filter((m) => m.from !== m.to)
 
   const copy = useMutation({
-    mutationFn: () =>
-      api<{ layout: ShelfLayout; came: number }>('POST', '/api/shelves/copy', {
-        from,
-        to: target.kind === 'shop' ? 'shop' : Number(target.showId),
-        letters: chosen,
-        products,
-      }),
+    mutationFn: () => api<{ layout: ShelfLayout; came: number }>('POST', '/api/shelves/copy', { from, to: 'shop', letters: chosen, products }),
     onSuccess: (r) => {
       // Say what the server did: the units it added come last, in order.
       const came = r.layout.units.slice(r.layout.units.length - r.came).map((u) => u.letter)
@@ -73,7 +62,11 @@ export function CopyUnits({
   return (
     <Modal
       title="Copy shelving units"
-      sub={`Into ${here}. Copied units are added next to the ones here; nothing already here changes.`}
+      sub={
+        <>
+          Into <b>the shop&apos;s shelves</b>, which every show uses. Copied units are added next to the ones here; nothing already here changes.
+        </>
+      }
       onClose={onClose}
       className="bp-dialog"
       footer={
@@ -81,9 +74,11 @@ export function CopyUnits({
           <button type="button" className="bp-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="bp-btn primary" disabled={!plan || !chosen.length || copy.isPending} onClick={() => copy.mutate()}>
-            {copy.isPending ? 'Copying…' : `Copy ${plural(chosen.length, 'unit', 'units')}`}
-          </button>
+          {offered.length > 0 && (
+            <button type="button" className="bp-btn primary" disabled={!plan || !chosen.length || copy.isPending} onClick={() => copy.mutate()}>
+              {copy.isPending ? 'Copying…' : `Copy ${plural(chosen.length, 'unit', 'units')}`}
+            </button>
+          )}
         </>
       }
     >
@@ -91,7 +86,7 @@ export function CopyUnits({
         {sources.isPending ? (
           <p className="bp-hint">Loading…</p>
         ) : !offered.length ? (
-          <p className="bp-hint">There are no shelving units to copy yet. Lay out the shop’s shelves in Inventory › Shelves first.</p>
+          <p className="bp-hint">There are no shelving units to copy yet. Add a unit on this page first.</p>
         ) : (
           <>
             <fieldset className="bp-fieldset">
@@ -103,7 +98,7 @@ export function CopyUnits({
                     <input type="radio" name="copy-from" checked={String(from) === value} onChange={() => setPicked(s.kind === 'shop' ? 'shop' : s.showId!)} />
                     <span className="grow">
                       <b>{nameOf(s)}</b>
-                      <small>{s.kind === 'shop' ? 'Laid out in Inventory › Shelves' : 'Show'}</small>
+                      <small>{s.kind === 'shop' ? 'These shelves: copy a unit to make another like it' : 'What this show used'}</small>
                     </span>
                     <span className="mono" aria-label={`Units ${s.letters.join(', ')}`}>
                       {s.letters.join(' ')}
@@ -152,12 +147,15 @@ export function CopyUnits({
                   <span className="mono">
                     {plan.map((m) => (
                       <span key={m.from}>
-                        {m.from} → {m.to}
+                        {m.from} <span aria-hidden="true">→</span>
+                        <span className="sr-only">comes as</span> {m.to}
                       </span>
                     ))}
                   </span>
                   <span className="bp-hint">
-                    A unit keeps its letter when no unit here has it, so its codes still name the same spots; otherwise it takes the next free letter.
+                    A unit keeps its letter when the shop&apos;s shelves have none of it, so its codes still name the same spots.
+                    {renamed.length > 0 &&
+                      ` ${and(renamed.map((m) => m.from))} ${renamed.length > 1 ? 'are' : 'is'} taken here, so ${renamed.length > 1 ? 'they come' : 'it comes'} as ${and(renamed.map((m) => m.to))}.`}
                     {products ? ' A product no longer in use comes as an empty spot.' : ''}
                   </span>
                 </>

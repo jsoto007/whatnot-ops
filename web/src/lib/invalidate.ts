@@ -22,3 +22,13 @@ export function invalidateShow(qc: QueryClient) {
   const keys = new Set(['shows', 'show', 'show-dashboard', 'sales', 'dashboard', 'nav-counts'])
   return qc.invalidateQueries({ predicate: (q) => keys.has(String(q.queryKey[0])) })
 }
+
+/**
+ * The shop's shelves changed. Every show on now uses them, so a show page's "no shelves" note,
+ * Review's suggested products and the copy dialog's sources move; the shop's own read was just
+ * written by the save (setQueryData).
+ */
+export function invalidateShelves(qc: QueryClient) {
+  const keys = new Set(['show', 'review'])
+  return qc.invalidateQueries({ predicate: (q) => keys.has(String(q.queryKey[0])) || (q.queryKey[0] === 'shelves' && q.queryKey[1] !== 'shop') })
+}

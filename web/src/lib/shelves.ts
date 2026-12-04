@@ -23,11 +23,16 @@ export interface ShelfLayout {
   version: number
   units: LayoutUnit[]
 }
-/** A show's shelves read: its layout, and what a win has fixed (`typedSpots` null = every spot
- * with a product, because the laptops' clocks cannot tell who typed what). */
-export interface ShowShelves {
+/**
+ * The shop's shelves, which every show uses until a person changes them, and what the shows on
+ * now that have wins hold fixed: `liveWithWins` names them, `typedSpots` are the spots their
+ * winners typed after a win (null = every spot with a product, because a laptop's clock cannot
+ * tell who typed what).
+ */
+export interface ShopShelves {
   layout: ShelfLayout
   hasWins: boolean
+  liveWithWins: string[]
   typedSpots: string[] | null
 }
 /** Where units can be copied from (GET /api/shelves/sources). */
@@ -125,16 +130,17 @@ export function productFixed(code: string, saved: Map<string, number | null>, wi
   return typed === null || typed.includes(code)
 }
 
-/** Whose shelves: the shop's own layout, or one show's copy of it. */
-export type ShelfScope = { kind: 'shop' } | { kind: 'show'; showId: string }
+export const SHELVES_KEY = ['shelves', 'shop']
 
-export const shelvesKey = (scope: ShelfScope) => ['shelves', scope.kind === 'shop' ? 'shop' : scope.showId]
+export const fetchShopShelves = () => apiGet<ShopShelves>('/api/shelves')
 
-/** A layout and what a win has fixed. The shop's layout never has wins. */
-export async function fetchShelves(scope: ShelfScope): Promise<ShowShelves> {
-  if (scope.kind === 'shop') {
-    const r = await apiGet<{ layout: ShelfLayout }>('/api/shelves')
-    return { layout: r.layout, hasWins: false, typedSpots: [] }
-  }
-  return apiGet<ShowShelves>(`/api/shows/${scope.showId}/shelves`)
+/** What one show used, to copy from (read only: nobody lays out a show apart from the shop). */
+export async function fetchShowLayout(showId: number): Promise<ShelfLayout> {
+  return (await apiGet<{ layout: ShelfLayout }>(`/api/shows/${showId}/shelves`)).layout
+}
+
+/** A spot's stock, in words: "38 in stock", "None in stock", "4 short". */
+export function stockWords(available: number): string {
+  if (available > 0) return `${available} in stock`
+  return available === 0 ? 'None in stock' : `${-available} short`
 }

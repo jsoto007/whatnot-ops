@@ -178,10 +178,6 @@ test('Parse now says so when the show is already being parsed (409)', async () =
 })
 
 const showRow = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
-const spot = (code: string, over: Record<string, unknown> = {}) => ({ spot: code, number: Number(code.slice(1)), skuId: null, code: null, name: null, inUse: false, quantity: null, ...over })
-const holo = { skuId: 4, code: 'HOLO', name: 'Holo slab Charizard', inUse: true }
-const products = [{ id: 1, name: 'Holo slab', notes: null, active: true, skus: [{ id: 4, productId: 1, code: 'HOLO', name: 'Charizard', active: true, available: 3, onHand: 3, reserved: 0, aliases: [] }] }]
-
 function mountShelves(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -197,106 +193,22 @@ function mountShelves(path: string) {
   )
 }
 
-test('a show with no shelves says so; a manager lays out a unit, a product and its count', async () => {
-  const saved: unknown[] = []
-  let layout = { version: 0, units: [] as unknown[] }
+test("a show with no shelves says so and points to the shop's Shelves page", async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url === '/api/shows/3/shelves/layout' && init?.method === 'PUT') {
-        saved.push(JSON.parse(String(init.body)))
-        layout = { version: 1, units: [{ letter: 'A', shelves: [[spot('A1'), spot('A2', { ...holo, quantity: 2 }), spot('A3'), spot('A4')]] }] }
-        return new Response(JSON.stringify({ layout }), { status: 200 })
-      }
-      if (url === '/api/shows/3/shelves') return new Response(JSON.stringify({ shelves: [], canCopy: false, layout, hasWins: false, typedSpots: [] }), { status: 200 })
-      if (url === '/api/products') return new Response(JSON.stringify({ products }), { status: 200 })
-      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {}, noShelves: layout.units.length === 0 }), { status: 200 })
+    vi.fn(async (url: string) => {
+      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {}, noShelves: true }), { status: 200 })
       return new Response('{}', { status: 404 })
     }),
   )
   mountShelves('/app/shows/3')
   // The header reads in the shop's zone, like every other time on the page (live show, 2026-11-13).
   expect(await screen.findByText(/^Started 11:29\sPM/)).toBeInTheDocument()
-  expect(await screen.findByTestId('no-shelves')).toHaveTextContent('This show has no shelves laid out.')
-  fireEvent.click(screen.getByRole('button', { name: 'Lay out the shelves' }))
-  expect(await screen.findByText(/No shelving units yet/)).toBeInTheDocument()
-
-  fireEvent.click(screen.getByRole('button', { name: 'Add unit' }))
-  // A new unit: one shelf of four spots, numbered from the top shelf, left to right.
-  expect(screen.getAllByRole('button', { name: /^A\d: empty/ }).map((b) => b.getAttribute('aria-label')?.slice(0, 2))).toEqual(['A1', 'A2', 'A3', 'A4'])
-  fireEvent.click(screen.getByRole('button', { name: 'A2: empty, add a product' }))
-  const box = await screen.findByRole('combobox', { name: 'Product on spot A2' })
-  fireEvent.focus(box)
-  fireEvent.change(box, { target: { value: 'holo' } })
-  fireEvent.click(await screen.findByRole('option', { name: /Holo slab/ }))
-  fireEvent.click(screen.getByRole('button', { name: 'One more' }))
-  fireEvent.click(screen.getByRole('button', { name: 'One more' }))
-  expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
-  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
-
-  expect(await screen.findByRole('button', { name: 'A2: Holo slab Charizard, 2 on the spot' })).toBeInTheDocument()
-  // The whole layout, with the version it read: an empty spot carries no count.
-  expect(saved).toEqual([{ version: 0, units: [{ letter: 'A', shelves: [[null, { skuId: 4, quantity: 2 }, null, null]] }] }])
-  expect(screen.getByTestId('shelf-version')).toHaveTextContent('SAVED · V1')
-})
-
-test("copying units says beforehand which letter each will have, and the server's answer is shown", async () => {
-  const posts: unknown[] = []
-  const shopLayout = {
-    version: 2,
-    units: [
-      { letter: 'A', shelves: [[spot('A1', holo), spot('A2')], [spot('A3')]] },
-      { letter: 'C', shelves: [[spot('C1')]] },
-    ],
-  }
-  let layout = { version: 1, units: [{ letter: 'A', shelves: [[spot('A1')]] }, { letter: 'B', shelves: [[spot('B1')]] }] }
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url === '/api/shelves/copy' && init?.method === 'POST') {
-        posts.push(JSON.parse(String(init.body)))
-        layout = { version: 2, units: [...layout.units, { letter: 'D', shelves: [[spot('D1'), spot('D2')], [spot('D3')]] }, { letter: 'C', shelves: [[spot('C1')]] }] }
-        return new Response(JSON.stringify({ layout, came: 2 }), { status: 200 })
-      }
-      if (url === '/api/shelves/sources') {
-        const sources = [
-          { kind: 'shop', units: 2, letters: ['A', 'C'] },
-          { kind: 'show', showId: 2, date: '2026-11-10', title: 'Tech Drop', units: 1, letters: ['B'] },
-        ]
-        return new Response(JSON.stringify({ sources }), { status: 200 })
-      }
-      if (url === '/api/shelves') return new Response(JSON.stringify({ layout: shopLayout }), { status: 200 })
-      if (url === '/api/shows/3/shelves') return new Response(JSON.stringify({ shelves: [], canCopy: false, layout, hasWins: false, typedSpots: [] }), { status: 200 })
-      if (url === '/api/products') return new Response(JSON.stringify({ products }), { status: 200 })
-      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {} }), { status: 200 })
-      return new Response('{}', { status: 404 })
-    }),
-  )
-  mountShelves('/app/shows/3?tab=shelves')
-  fireEvent.click(await screen.findByRole('button', { name: 'Copy units…' }))
-  const dialog = await screen.findByRole('dialog', { name: 'Copy shelving units' })
-  // The shop's units come ticked; A is taken here, so it will be D; C keeps its letter.
-  expect(await within(dialog).findByText('2 shelves · 3 spots')).toBeInTheDocument()
-  expect(within(dialog).getByTestId('copy-preview')).toHaveTextContent('A → DC → C')
-  fireEvent.click(within(dialog).getByRole('radio', { name: 'Shelves only, spots empty' }))
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Copy 2 units' }))
-  expect(await screen.findByText('Copied 2 units: A → D, C.')).toBeInTheDocument()
-  expect(posts).toEqual([{ from: 'shop', to: 3, letters: ['A', 'C'], products: false }])
-  expect(screen.queryByRole('dialog')).toBeNull()
-  expect(screen.getByRole('region', { name: 'Unit D' })).toBeInTheDocument()
-})
-
-test('a failed shelves read offers nothing that would save over the saved layout', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => (url.endsWith('/shelves') ? new Response(JSON.stringify({ error: 'Something went wrong.' }), { status: 500 }) : new Response('{}', { status: 404 }))),
-  )
-  mountShelves('/app/shows/3?tab=shelves')
-  expect(await screen.findByText('Something went wrong.')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Add unit' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Save shelves' })).toBeNull()
+  const note = await screen.findByTestId('no-shelves')
+  expect(note).toHaveTextContent('This show has no shelves laid out.')
+  // Nobody lays out one show apart from the shop: the note leads to the Shelves page, no tab.
+  expect(within(note).getByRole('link', { name: 'Lay out the shelves' })).toHaveAttribute('href', '/app/shelves')
+  expect(screen.queryByRole('tab', { name: 'Shelves' })).toBeNull()
 })
 
 /** The show page for a show that says how it sells; the server remembers each choice. */
@@ -342,19 +254,15 @@ test('a manager chooses how one show sells, and can send it back to the shop’s
   expect(select).toHaveValue('usual')
   expect(within(select).getByRole('option', { name: 'The shop’s usual way: Winners pick in chat' })).toBeInTheDocument()
   expect(screen.getByTestId('show-mode')).toHaveTextContent('The winner types a shelf spot in chat, like A5')
-  expect(screen.getByRole('tab', { name: 'Shelves' })).toBeInTheDocument()
 
   fireEvent.change(select, { target: { value: 'listing' } })
   await waitFor(() => expect(posts).toEqual([{ mode: 'listing' }]))
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Sold as' })).toHaveValue('listing'))
   expect(screen.getByTestId('show-mode')).toHaveTextContent('Each listing is one product.')
-  // Shelf spots are how a winner picks in chat: this show has none.
-  expect(screen.queryByRole('tab', { name: 'Shelves' })).toBeNull()
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Sold as' }), { target: { value: 'usual' } })
   await waitFor(() => expect(posts).toEqual([{ mode: 'listing' }, { mode: null }]))
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Sold as' })).toHaveValue('usual'))
-  expect(screen.getByRole('tab', { name: 'Shelves' })).toBeInTheDocument()
 })
 
 test('someone who cannot change it reads how the show sells', async () => {
@@ -369,8 +277,8 @@ test('a show that follows the shop says so', async () => {
   expect(await screen.findByTestId('show-mode')).toHaveTextContent('Sold as: One product per listing (the shop’s usual way)')
 })
 
-test('a link to the Shelves tab of a one-product show lands on Sales', async () => {
-  mountShow({ saleMode: 'listing', saleModeSet: true }, { path: '/app/shows/3?tab=shelves' })
+test("an old link to a show's Shelves tab lands on Sales", async () => {
+  mountShow({ saleMode: 'winners_pick', saleModeSet: true }, { path: '/app/shows/3?tab=shelves' })
   await screen.findByTestId('show-mode')
   expect(screen.queryByTestId('shelves')).toBeNull()
   expect(screen.getByRole('tab', { name: 'Sales' })).toHaveAttribute('aria-selected', 'true')

@@ -28,8 +28,8 @@ Development and test tools that are never delivered are not listed.
 | cookie | MIT |
 | set-cookie-parser | MIT |
 
-The web app loads the Inter and Inter Tight typefaces from Google Fonts; they
-are licensed under the SIL Open Font License 1.1 and are not bundled.
+The web app loads the Inter, Inter Tight, Comfortaa and JetBrains Mono typefaces
+from Google Fonts; they are licensed under the SIL Open Font License 1.1 and are not bundled.
 
 ### Delivered to browsers (Chat Scraper extension)
 

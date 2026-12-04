@@ -157,9 +157,6 @@ export function Inventory() {
             <Link className="btn ghost" to="/app/inventory/whatnot">
               Whatnot listings
             </Link>
-            <Link className="btn ghost" to="/app/inventory/shelves">
-              Shelves
-            </Link>
             <button type="button" className="btn ghost" onClick={() => setPanel(panel?.kind === 'import' ? null : { kind: 'import' })} data-testid="toggle-import">
               <Icon name="upload" size={16} /> {panel?.kind === 'import' ? 'Hide import' : 'Import sheet'}
             </button>
