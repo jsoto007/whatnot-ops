@@ -293,9 +293,9 @@ def get_shelves(show_id: int):
     return jsonify(
         {
             "shelves": shelves.read(show),
-            "canCopy": shelves.can_copy(show),
-            # The shelving units (services/shelf_layouts.py); once the show has a win its
-            # spots are fixed.
+            # The shelving units the show uses: the shop's, as it was when the show was last
+            # on (services/shelf_layouts.py); once the show has a win its spots are fixed.
+            # Read only: people lay out the shop's shelves (/api/shelves).
             "layout": shelf_layouts.show_layout(show),
             "hasWins": wins,
             # The spots a winner typed keep their product; null when the laptops' clocks cannot
@@ -303,92 +303,6 @@ def get_shelves(show_id: int):
             "typedSpots": shelf_layouts.typed_spots(show) if wins else [],
         }
     )
-
-
-@bp.post("/<int:show_id>/shelves/copy")
-@require("review.act")
-def copy_shelves(show_id: int):
-    """Lay the show's shelves out as the shop's last show had them."""
-    show = _show_or_404(show_id)
-    if show is None:
-        return jsonify({"error": "show not found"}), 404
-    try:
-        layout = shelves.copy_last(show, user_id=g.u.id)
-    except shelves.ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
-    audit.record(
-        g.u.organization_id,
-        "show.shelves",
-        user=g.u,
-        target_type="show",
-        target_id=show.id,
-        details={"spots": len(layout), "copied": True},
-    )
-    db.session.commit()
-    return jsonify({"shelves": layout, "canCopy": False})
-
-
-@bp.post("/<int:show_id>/shelves")
-@require("review.act")
-def save_shelves(show_id: int):
-    """Lay out the show's shelves: `shelves` is [{spot: "B4", code: "<product code>"}]."""
-    show = _show_or_404(show_id)
-    if show is None:
-        return jsonify({"error": "show not found"}), 404
-    given = (request.get_json(silent=True) or {}).get("shelves")
-    if not isinstance(given, list) or not all(
-        isinstance(r, dict) and isinstance(r.get("spot"), str) and isinstance(r.get("code"), str)
-        for r in given
-    ):
-        return jsonify({"error": "Send the shelf spots as a list of spot and product code."}), 400
-    try:
-        layout = shelves.save(show, [(r["spot"], r["code"]) for r in given], user_id=g.u.id)
-    except shelves.ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
-    audit.record(
-        g.u.organization_id,
-        "show.shelves",
-        user=g.u,
-        target_type="show",
-        target_id=show.id,
-        details={"spots": len(layout)},
-    )
-    db.session.commit()
-    return jsonify({"shelves": layout})
-
-
-@bp.put("/<int:show_id>/shelves/layout")
-@require("review.act")
-def save_layout(show_id: int):
-    """Lay out the show's shelving units: {version, units}, the whole layout. Once the show
-    has a win its spots are fixed (409, in words)."""
-    show = _show_or_404(show_id)
-    if show is None:
-        return jsonify({"error": "show not found"}), 404
-    body = request.get_json(silent=True) or {}
-    version = body.get("version")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 0:
-        return jsonify({"error": "Send the version of the shelves you changed."}), 400
-    try:
-        layout = shelf_layouts.save_show(
-            show, shelf_layouts.parse(body.get("units")), version=version, user_id=g.u.id
-        )
-    except shelves.ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
-    spots = sum(1 for u in layout["units"] for row in u["shelves"] for s in row if s["skuId"])
-    audit.record(
-        g.u.organization_id,
-        "show.shelves",
-        user=g.u,
-        target_type="show",
-        target_id=show.id,
-        details={"spots": spots, "units": len(layout["units"])},
-    )
-    db.session.commit()
-    return jsonify({"layout": layout})
 
 
 @bp.post("/<int:show_id>/mode")
@@ -404,6 +318,7 @@ def set_mode(show_id: int):
         return jsonify({"error": "Say how this show is sold."}), 400
     try:
         before, now = sale_mode.set_show(show, body["mode"])
+        shelf_layouts.catch_up(show.organization_id)
     except sale_mode.ModeError as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), e.status

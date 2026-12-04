@@ -105,8 +105,9 @@ def read(show: Show) -> list[dict]:
 
 
 def save(show: Show, lines: list[tuple[str, str]], *, user_id: int | None = None) -> list[dict]:
-    """Replace the show's layout. `lines` are (spot, product code) pairs as typed; all or
-    nothing. Returns the new layout."""
+    """Replace the show's layout from spot lines: `lines` are (spot, product code) pairs; all
+    or nothing. Returns the new layout. Only tests lay a show out this way now: people lay out
+    the shop's shelves (services/shelf_layouts.py), which every show on now takes."""
     if len(lines) > MAX_SPOTS:
         raise ShelfError(f"A show can have at most {MAX_SPOTS} shelf spots.")
     wanted: dict[str, str] = {}
@@ -142,61 +143,6 @@ def save(show: Show, lines: list[tuple[str, str]], *, user_id: int | None = None
 
     chosen = {spot: found[code.lower()][0] for spot, code in wanted.items()}
     shelf_layouts.save_typed(show, chosen, user_id=user_id)
-    return read(show)
-
-
-def _last_with_shelves(show: Show) -> int | None:
-    """The shop's latest other show that has shelves laid out (not a recording of this same
-    Whatnot show), by show date, then start."""
-    q = (
-        select(Show.id)
-        .where(
-            Show.organization_id == show.organization_id,
-            Show.id != show.id,
-            Show.id.in_(select(ShowShelf.show_id)),
-        )
-        .order_by(Show.show_date.desc(), Show.started_at.desc(), Show.id.desc())
-        .limit(1)
-    )
-    if show.whatnot_show_id is not None:
-        q = q.where(Show.whatnot_show_id.is_(None) | (Show.whatnot_show_id != show.whatnot_show_id))
-    return db.session.scalar(q)
-
-
-def can_copy(show: Show) -> bool:
-    """Whether "copy from the last show" has something to do: this show has no shelves and
-    an earlier one has."""
-    return not _sources({show.id}) and _last_with_shelves(show) is not None
-
-
-def copy_last(show: Show, *, user_id: int | None = None) -> list[dict]:
-    """Lay this show's shelves out as the shop's last show had them: most shows use the same
-    shelves. Only onto a show with no layout (nothing is overwritten), and only the spots
-    whose product is still in use. Returns the new layout."""
-    if _sources({show.id}):
-        raise ShelfError("This show already has its shelves laid out.")
-    source = _last_with_shelves(show)
-    if source is None:
-        raise ShelfError("No earlier show has shelves to copy.")
-    in_use = db.session.scalar(
-        select(ShowShelf.code)
-        .join(Sku, Sku.id == ShowShelf.sku_id)
-        .where(ShowShelf.show_id == source, Sku.active)
-        .limit(1)
-    )
-    if in_use is None:
-        raise ShelfError("None of the last show's products is in use any more.")
-    # Its units as they stand, a product no longer in use left as an empty spot.
-    from . import shelf_layouts
-
-    shelf_layouts.copy(
-        show.organization_id,
-        source=db.session.get(Show, source),
-        target=show,
-        letters=None,
-        products=True,
-        user_id=user_id,
-    )
     return read(show)
 
 

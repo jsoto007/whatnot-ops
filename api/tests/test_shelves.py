@@ -1,11 +1,16 @@
-"""A show's shelf layout ("B4" = shelf B, spot 4) and the product it suggests in Review for a
-win waiting for its product. Names here are made up."""
+"""A show's shelf spots ("B4" = shelf B, spot 4), what picks read, and the product they suggest in
+Review for a win waiting for its product. People lay out the shop's shelves, which every show on
+now takes (tests/test_shelf_layouts.py); here a show is laid out from spot lines, as tests do.
+Names here are made up."""
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from sqlalchemy import select
 
 from app.db import db
 from app.models import AuditLog, Organization, Show
-from app.services import activity, catalog
+from app.services import activity, catalog, ingest, shelves
 from tests.test_pick_chat import won
 from tests.test_pipeline import run
 from tests.test_sale_chat import say_at
@@ -17,31 +22,49 @@ def _layout(world, app):
         db.session.commit()
 
 
-def test_a_manager_lays_out_the_shelves_and_everyone_reads_them(app, client, world, sign_in):
+def _lay(app, show, lines):
+    with app.app_context():
+        got = shelves.save(db.session.get(Show, show), lines)
+        db.session.commit()
+        return got
+
+
+def test_spot_lines_lay_a_show_out_and_everyone_reads_them(app, client, world, sign_in):
     _layout(world, app)
-    h = sign_in(world["org"], "manager")
+    sign_in(world["org"], "fulfillment")
     url = f"/api/shows/{world['show']}/shelves"
-    body = {"shelves": [{"spot": "a10", "code": "red"}, {"spot": "A02", "code": "BLU-1"}]}
-    r = client.post(url, json=body, headers=h)
-    assert r.status_code == 200, r.get_json()
-    spots = [(s["spot"], s["code"], s["name"]) for s in r.get_json()["shelves"]]
+    got = _lay(app, world["show"], [("a10", "red"), ("A02", "BLU-1")])
+    spots = [(s["spot"], s["code"], s["name"]) for s in got]
     assert spots == [("A2", "BLU-1", "Blue bundle"), ("A10", "RED", "Red bundle")]
-    # Saving again replaces the layout; it never touches the show's last-chat time.
+    # Laying out again replaces the layout; it never touches the show's last-chat time.
     with app.app_context():
         before = db.session.get(Show, world["show"]).updated_at
-    r = client.post(url, json={"shelves": [{"spot": "B4", "code": "RED"}]}, headers=h)
+    _lay(app, world["show"], [("B4", "RED")])
     assert [s["spot"] for s in client.get(url).get_json()["shelves"]] == ["B4"]
     with app.app_context():
         assert db.session.get(Show, world["show"]).updated_at == before
-        log = db.session.scalars(select(AuditLog).where(AuditLog.action == "show.shelves")).all()
-        assert [a.details for a in log] == [{"spots": 2}, {"spots": 1}]
+    # Nobody lays out one show apart from the shop's shelves: no route writes a show's.
+    h = sign_in(world["org"], "manager")
+    body = {"shelves": [{"spot": "B4", "code": "RED"}]}
+    assert client.post(url, json=body, headers=h).status_code == 405
+    assert client.post(url + "/copy", headers=h).status_code == 405
+
+
+def test_a_show_laid_out_before_still_reads_in_the_activity_log(app, world):
+    with app.app_context():
         assert (
-            activity.describe("show.shelves", log[-1].details)
-            == "Laid out 1 shelf spots for a show"
+            activity.describe("show.shelves", {"spots": 1}) == "Laid out 1 shelf spots for a show"
+        )
+        assert activity.describe("show.shelves", {"spots": 2, "copied": True}) == (
+            "Laid out 2 shelf spots for a show, copied from the last show"
+        )
+        assert (
+            db.session.scalars(select(AuditLog).where(AuditLog.action == "show.shelves")).all()
+            == []
         )
 
 
-def test_a_layout_is_all_or_nothing_and_says_what_is_wrong(app, client, world, sign_in):
+def test_spot_lines_are_all_or_nothing_and_say_what_is_wrong(app, client, world, sign_in):
     with app.app_context():
         old = catalog.create_product(world["org"], "Old bundle", skus=[{"code": "OLD"}]).skus[0]
         old.active = False
@@ -50,39 +73,25 @@ def test_a_layout_is_all_or_nothing_and_says_what_is_wrong(app, client, world, s
         db.session.flush()
         catalog.create_product(other.id, "Their bundle", skus=[{"code": "THEIRS"}])
         db.session.commit()
-    h = sign_in(world["org"], "manager")
+    sign_in(world["org"], "manager")
     url = f"/api/shows/{world['show']}/shelves"
-    assert (
-        client.post(url, json={"shelves": [{"spot": "B4", "code": "RED"}]}, headers=h).status_code
-        == 200
-    )
-    for shelves, words in [
-        ([{"spot": "B", "code": "RED"}], "not a shelf spot"),
-        ([{"spot": "B4", "code": "RED"}, {"spot": "b4", "code": "RED"}], "B4 is listed twice"),
-        (
-            [{"spot": "C1", "code": "RED"}, {"spot": "C2", "code": "NOPE"}],
-            "No product in use has the code NOPE",
-        ),
-        ([{"spot": "C1"}], "list of spot and product code"),
-        ([{"spot": "C1", "code": " "}], "C1 needs a product code"),
-        ([{"spot": "C1", "code": "OLD"}], "No product in use has the code OLD"),  # archived
-        ([{"spot": "C1", "code": "THEIRS"}], "No product in use has the code THEIRS"),
+    _lay(app, world["show"], [("B4", "RED")])
+    for lines, words in [
+        ([("B", "RED")], "not a shelf spot"),
+        ([("B4", "RED"), ("b4", "RED")], "B4 is listed twice"),
+        ([("C1", "RED"), ("C2", "NOPE")], "No product in use has the code NOPE"),
+        ([("C1", " ")], "C1 needs a product code"),
+        ([("C1", "OLD")], "No product in use has the code OLD"),  # archived
+        ([("C1", "THEIRS")], "No product in use has the code THEIRS"),
     ]:
-        r = client.post(url, json={"shelves": shelves}, headers=h)
-        assert r.status_code == 400 and words in r.get_json()["error"]
+        with app.app_context(), pytest.raises(shelves.ShelfError, match=words):
+            shelves.save(db.session.get(Show, world["show"]), lines)
     assert [s["spot"] for s in client.get(url).get_json()["shelves"]] == ["B4"]
-
-
-def test_only_people_who_settle_review_lay_out_shelves(app, client, world, sign_in):
-    h = sign_in(world["org"], "fulfillment")
-    url = f"/api/shows/{world['show']}/shelves"
-    assert client.get(url).status_code == 200
-    assert client.post(url, json={"shelves": []}, headers=h).status_code == 403
 
 
 def test_review_suggests_the_product_on_the_spot_the_winner_typed(app, client, world, sign_in):
     _layout(world, app)
-    h = sign_in(world["org"], "manager")
+    sign_in(world["org"], "manager")
     show = world["show"]
     say_at(
         app,
@@ -101,11 +110,7 @@ def test_review_suggests_the_product_on_the_spot_the_winner_typed(app, client, w
         ],
     )
     run(app, show)
-    shelves = [{"spot": "B4", "code": "BLU-1"}, {"spot": "A2", "code": "RED"}]
-    assert (
-        client.post(f"/api/shows/{show}/shelves", json={"shelves": shelves}, headers=h).status_code
-        == 200
-    )
+    _lay(app, show, [("B4", "BLU-1"), ("A2", "RED")])
     items = client.get("/api/review").get_json()["items"]
     by_buyer = {i["sale"]["buyer"]: i for i in items if i["reason"] == "unmatched_item"}
     assert by_buyer["lani808"]["shelf"]["spot"] == "B4"
@@ -115,72 +120,34 @@ def test_review_suggests_the_product_on_the_spot_the_winner_typed(app, client, w
     assert by_buyer["jess88"]["shelf"]["spot"] == "B4"
 
 
-# ---------- copy from the last show; a winner's-pick show with no shelves ----------
+# ---------- a winner's-pick show with no shelves ----------
 
 
-def _another_show(world, app, key="2026-10-20T20:00:00.000Z", day=20):
-    from datetime import UTC, date, datetime
-
-    with app.app_context():
-        show = Show(
-            organization_id=world["org"],
-            show_key=key,
-            started_at=datetime(2026, 10, day, 20, tzinfo=UTC),
-            show_date=date(2026, 10, day),
-        )
-        db.session.add(show)
-        db.session.commit()
-        return show.id
-
-
-def test_a_new_show_copies_the_last_shows_shelves(app, client, world, sign_in):
-    _layout(world, app)
+def test_a_show_with_no_shelves_says_so_until_the_shops_shelves_reach_it(
+    app, client, world, sign_in
+):
     h = sign_in(world["org"], "manager")
-    first = f"/api/shows/{world['show']}/shelves"
-    body = {"shelves": [{"spot": "A1", "code": "RED"}, {"spot": "B4", "code": "BLU-1"}]}
-    assert client.post(first, json=body, headers=h).status_code == 200
-    new = _another_show(world, app)
+    with app.app_context():
+        new = ingest.get_or_create_show(
+            world["org"], "on-now", datetime.now(UTC) - timedelta(minutes=1), None
+        ).id
+        db.session.commit()
     url = f"/api/shows/{new}/shelves"
-    got = client.get(url).get_json()
-    assert got == {
+    assert client.get(url).get_json() == {
         "shelves": [],
-        "canCopy": True,
         "layout": {"version": 0, "units": []},
         "hasWins": False,
         "typedSpots": [],
     }
     # A winner's-pick show with no shelves says so on its page.
     assert client.get(f"/api/shows/{new}").get_json()["noShelves"] is True
-    r = client.post(url + "/copy", headers=h)
-    assert r.status_code == 200
-    assert [(s["spot"], s["code"]) for s in r.get_json()["shelves"]] == [
-        ("A1", "RED"),
-        ("B4", "BLU-1"),
+    units = [{"letter": "A", "shelves": [[{"skuId": world["red"]}]]}]
+    r = client.put("/api/shelves", json={"version": 0, "units": units}, headers=h)
+    assert r.status_code == 200, r.get_json()
+    assert [(s["spot"], s["code"]) for s in client.get(url).get_json()["shelves"]] == [
+        ("A1", "RED")
     ]
-    assert client.get(url).get_json()["canCopy"] is False
     assert client.get(f"/api/shows/{new}").get_json()["noShelves"] is False
-    # Never over a layout that is there.
-    r = client.post(url + "/copy", headers=h)
-    assert r.status_code == 400 and "already" in r.get_json()["error"]
-    with app.app_context():
-        last = db.session.scalars(
-            select(AuditLog).where(AuditLog.action == "show.shelves").order_by(AuditLog.id.desc())
-        ).first()
-        assert activity.describe("show.shelves", last.details) == (
-            "Laid out 2 shelf spots for a show, copied from the last show"
-        )
-
-
-def test_copying_needs_an_earlier_layout_and_the_right_to_change_shelves(
-    app, client, world, sign_in
-):
-    h = sign_in(world["org"], "manager")
-    url = f"/api/shows/{world['show']}/shelves"
-    assert client.get(url).get_json()["canCopy"] is False
-    r = client.post(url + "/copy", headers=h)
-    assert r.status_code == 400 and r.get_json()["error"] == "No earlier show has shelves to copy."
-    viewer = sign_in(world["org"], "viewer")
-    assert client.post(url + "/copy", headers=viewer).status_code == 403
 
 
 def test_a_show_that_sells_one_product_per_listing_is_not_told_it_has_no_shelves(

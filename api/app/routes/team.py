@@ -5,7 +5,7 @@ from .. import serializers
 from ..auth import require
 from ..db import db
 from ..models import Invite, Role, User
-from ..services import accounts, offers, ratelimit, sale_mode, text
+from ..services import accounts, offers, ratelimit, sale_mode, shelf_layouts, text
 from ..services.accounts import AccountError
 from ..services.permissions import invitable_roles
 
@@ -102,6 +102,8 @@ def update_organization():
             return jsonify({"error": str(e)}), e.status
         if before != now:
             changes["saleMode"] = [before, now]
+            # A show on now that sells this way from here on takes the shop's shelves.
+            shelf_layouts.catch_up(org.id)
     if "trustedMods" in d:
         try:
             names = offers.clean_names(d["trustedMods"])

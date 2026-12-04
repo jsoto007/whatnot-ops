@@ -506,11 +506,12 @@ def test_a_line_naming_two_lots_is_not_guessed(app, stage):
 
 
 def test_a_show_with_no_shelf_layout_says_so(app, stage):
-    stage["win"]("ann_made_up", 1, minute=10)
-    stage["say"]("ann_made_up", "B4", 10.5)
+    # Cleared before the win: once a show has wins its spots stay (shelf_layouts.locked_changes).
     with app.app_context():
         shelves.save(db.session.get(Show, stage["show"]), [])
         db.session.commit()
+    stage["win"]("ann_made_up", 1, minute=10)
+    stage["say"]("ann_made_up", "B4", 10.5)
     assert stage["go"]() == {"no_layout": 1, "changed": 1}
     assert found(app) == [{"state": "no_layout"}]
 

@@ -1,5 +1,6 @@
-"""The shop's shelving units, laid out before any show, and copying units between layouts
-(services/shelf_layouts.py). A show's own layout is under /api/shows/<id>/shelves."""
+"""The shop's shelving units, the one layout every show uses until a person changes it, and
+copying units into it from a show (services/shelf_layouts.py). What one show used is read at
+/api/shows/<id>/shelves; nobody lays out a show apart from the shop."""
 
 from flask import Blueprint, g, jsonify, request
 
@@ -27,7 +28,12 @@ def _version(body: dict):
 @bp.get("")
 @require("shows.view")
 def get_shop():
-    return jsonify({"layout": shelf_layouts.shop_layout(g.u.organization_id)})
+    """The layout, and what the shows on now hold fixed (`live_locks`): a spot a winner typed
+    keeps its product until that show is over."""
+    org_id = g.u.organization_id
+    return jsonify(
+        {"layout": shelf_layouts.shop_layout(org_id), **shelf_layouts.live_locks(org_id)}
+    )
 
 
 @bp.put("")
@@ -78,12 +84,14 @@ def _end(given, what: str) -> Show | None:
 @bp.post("/copy")
 @require("review.act")
 def copy():
-    """Copy shelving units: {from: "shop" | show id, to: "shop" | show id, letters?: ["A"],
-    products: bool}. They come at the end of the layout under the next free letters."""
+    """Copy shelving units into the shop's layout: {from: "shop" | show id, letters?: ["A"],
+    products: bool} (`to`, when sent, is "shop"). They come at the end under the next free
+    letters, and reach the shows on now like any save of the shop's."""
     body = request.get_json(silent=True) or {}
     try:
         source = _end(body.get("from"), "from")
-        target = _end(body.get("to"), "to")
+        if body.get("to", "shop") != "shop":
+            raise ShelfError("Units are copied into the shop's shelves, which every show uses.")
         letters = body.get("letters")
         if letters is not None and not (
             isinstance(letters, list) and letters and all(isinstance(x, str) for x in letters)
@@ -95,7 +103,7 @@ def copy():
         layout, came = shelf_layouts.copy(
             g.u.organization_id,
             source=source,
-            target=target,
+            target=None,
             letters=letters,
             products=products,
             user_id=g.u.id,
@@ -109,23 +117,13 @@ def copy():
         "copied": "shop" if source is None else "show",
         "came": came,
     }
-    if target is None:
-        audit.record(
-            g.u.organization_id,
-            "shelves.saved",
-            user=g.u,
-            target_type="organization",
-            target_id=g.u.organization_id,
-            details=details,
-        )
-    else:
-        audit.record(
-            g.u.organization_id,
-            "show.shelves",
-            user=g.u,
-            target_type="show",
-            target_id=target.id,
-            details=details,
-        )
+    audit.record(
+        g.u.organization_id,
+        "shelves.saved",
+        user=g.u,
+        target_type="organization",
+        target_id=g.u.organization_id,
+        details=details,
+    )
     db.session.commit()
     return jsonify({"layout": layout, "came": came})

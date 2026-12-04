@@ -1,8 +1,10 @@
-"""Shelving units (services/shelf_layouts.py): the shop's own layout, the copy a new show takes,
-copying units, the old text box, and spots fixed once a show has wins. Names here are made up."""
+"""Shelving units (services/shelf_layouts.py): the shop's one layout, which every show on now
+uses, copying units into it, a show laid out from spot lines, and spots fixed once a show on now
+has wins. Names here are made up."""
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.db import db
@@ -39,10 +41,14 @@ def _put_shop(client, h, units, version):
     return client.put("/api/shelves", json={"version": version, "units": units}, headers=h)
 
 
-def _put_show(client, h, show, units, version):
-    return client.put(
-        f"/api/shows/{show}/shelves/layout", json={"version": version, "units": units}, headers=h
-    )
+def _lay(app, show, units):
+    """Lay one show out as it stands (a show over, or before units): only the shop's save and
+    a merge or split write a show's layout in the app."""
+    with app.app_context():
+        shelf_layouts.save_show(
+            db.session.get(Show, show), shelf_layouts.parse(units), version=None, user_id=None
+        )
+        db.session.commit()
 
 
 def _show_layout(client, show):
@@ -63,7 +69,12 @@ def _last_words(app, action):
 def test_the_shop_lays_out_its_units_and_numbers_run_down_the_shelves(app, client, world, sign_in):
     p = _products(app, world, "BLU")
     h = sign_in(world["org"], "manager")
-    assert client.get("/api/shelves").get_json() == {"layout": {"version": 0, "units": []}}
+    assert client.get("/api/shelves").get_json() == {
+        "layout": {"version": 0, "units": []},
+        "hasWins": False,
+        "liveWithWins": [],
+        "typedSpots": [],
+    }
     units = [
         {
             "letter": "b",
@@ -110,7 +121,6 @@ def test_only_people_who_settle_review_change_shelves_and_everyone_reads_them(
     assert client.get("/api/shelves").status_code == 200
     assert client.get("/api/shelves/sources").status_code == 200
     assert _put_shop(client, h, [], 0).status_code == 403
-    assert _put_show(client, h, world["show"], [], 0).status_code == 403
     body = {"from": "shop", "to": "shop", "products": True}
     assert client.post("/api/shelves/copy", json=body, headers=h).status_code == 403
 
@@ -170,7 +180,7 @@ def test_a_product_archived_after_it_was_placed_may_stay(app, client, world, sig
     assert (blu["code"], blu["inUse"]) == ("BLU", False)
 
 
-# ---------- a new show takes the shop's ----------
+# ---------- every show on now uses the shop's ----------
 
 
 def _new_recording(app, world, key, *, began_ago=timedelta(minutes=1)):
@@ -180,7 +190,14 @@ def _new_recording(app, world, key, *, began_ago=timedelta(minutes=1)):
         return show.id
 
 
-def test_a_new_show_starts_with_the_shops_units_and_keeps_them(app, client, world, sign_in):
+def _over(app, show):
+    """The show is over: a recording tied to no Whatnot show counts as on air 12 hours."""
+    with app.app_context():
+        db.session.get(Show, show).started_at = datetime.now(UTC) - timedelta(hours=13)
+        db.session.commit()
+
+
+def test_every_show_on_now_uses_the_shops_units_until_it_is_over(app, client, world, sign_in):
     p = _products(app, world, "BLU", "OLD")
     h = sign_in(world["org"], "manager")
     units = [
@@ -205,21 +222,31 @@ def test_a_new_show_starts_with_the_shops_units_and_keeps_them(app, client, worl
             "A1": (p["RED"], "Red bundle"),
             "A3": (p["BLU"], "Blu bundle"),
         }
-    # The same recording's next upload copies nothing again; the shop's later changes never
-    # reach a show that began.
-    assert _put_shop(client, h, [{"letter": "Z", "shelves": [[None]]}], 1).status_code == 200
-    _new_recording(app, world, "laptop-one")
-    assert _grid(_show_layout(client, show)) == expected
     assert client.get(f"/api/shows/{show}/shelves").get_json()["shelves"] == [
         {"spot": "A1", "skuId": p["RED"], "code": "RED", "name": "Red bundle"},
         {"spot": "A3", "skuId": p["BLU"], "code": "BLU", "name": "Blu bundle"},
     ]
+    # The shop's next save reaches the show on now: the same shelves until a person changes them.
+    units[0]["shelves"][1].append({"skuId": p["RED"], "quantity": 5})
+    assert _put_shop(client, h, units, 1).status_code == 200
+    expected["A"][1].append(("A4", "RED", 5))
+    assert _grid(_show_layout(client, show)) == expected
+    # The same recording's next upload copies nothing again.
+    _new_recording(app, world, "laptop-one")
+    assert _grid(_show_layout(client, show)) == expected
+    # A show that is over keeps the shelves it ended with, so what its winners typed names
+    # what it named; a show from before keeps its own too.
+    _over(app, show)
+    _lay(app, world["show"], [{"letter": "Q", "shelves": [[{"skuId": p["BLU"]}]]}])
+    assert _put_shop(client, h, [{"letter": "Z", "shelves": [[None]]}], 2).status_code == 200
+    assert _grid(_show_layout(client, show)) == expected
+    assert _grid(_show_layout(client, world["show"])) == {"Q": [[("Q1", "BLU", None)]]}
 
 
 def test_no_copy_for_a_listing_show_an_old_upload_or_a_shop_with_no_units(
     app, client, world, sign_in
 ):
-    h = sign_in(world["org"])
+    h = sign_in(world["org"])  # the owner: how the shop sells is the owner's to say
     assert _grid(_show_layout(client, _new_recording(app, world, "nothing-laid-out"))) == {}
     units = [{"letter": "A", "shelves": [[{"skuId": world["red"]}]]}]
     assert _put_shop(client, h, units, 0).status_code == 200
@@ -227,38 +254,44 @@ def test_no_copy_for_a_listing_show_an_old_upload_or_a_shop_with_no_units(
     late = _new_recording(app, world, "outbox", began_ago=timedelta(hours=13))
     assert _grid(_show_layout(client, late)) == {}
     # A shop that sells one product per listing names products by the listing.
-    client.patch("/api/team/organization", json={"saleMode": "listing"}, headers=h)
-    assert _grid(_show_layout(client, _new_recording(app, world, "listing-show"))) == {}
+    r = client.patch("/api/team/organization", json={"saleMode": "listing"}, headers=h)
+    assert r.status_code == 200, r.get_json()
+    listing = _new_recording(app, world, "listing-show")
+    assert _put_shop(client, h, units, 1).status_code == 200
+    assert _grid(_show_layout(client, listing)) == {}
+    assert _grid(_show_layout(client, late)) == {}
+    # Sold by the winner's pick from here on: a show on now takes the shop's shelves at once.
+    r = client.post(f"/api/shows/{listing}/mode", json={"mode": "winners_pick"}, headers=h)
+    assert r.status_code == 200, r.get_json()
+    assert _grid(_show_layout(client, listing)) == {"A": [[("A1", "RED", None)]]}
 
 
-# ---------- a show's own layout ----------
-
-
-def test_a_shows_layout_is_what_picks_read(app, client, world, sign_in):
+def test_what_a_show_on_now_uses_is_what_picks_read(app, client, world, sign_in):
     p = _products(app, world, "BLU")
     h = sign_in(world["org"], "manager")
-    show = world["show"]
+    show = _new_recording(app, world, "on-now")
     assert client.get(f"/api/shows/{show}/shelves").get_json()["hasWins"] is False
     units = [
         {"letter": "A", "shelves": [[{"skuId": p["RED"]}, None], [{"skuId": p["BLU"]}]]},
         {"letter": "B", "shelves": [[None, None]]},
     ]
-    r = _put_show(client, h, show, units, 0)
+    r = _put_shop(client, h, units, 0)
     assert r.status_code == 200, r.get_json()
-    assert r.get_json()["layout"]["version"] == 1
     with app.app_context():
         assert sorted(
             (s.code, s.sku_id)
             for s in db.session.scalars(select(ShowShelf).where(ShowShelf.show_id == show))
         ) == [("A1", p["RED"]), ("A3", p["BLU"])]
-    assert _last_words(app, "show.shelves") == "Laid out 2 shelf spots for a show"
-    # Units with no product at all are still the show's layout.
-    r = _put_show(client, h, show, [{"letter": "B", "shelves": [[None]]}], 1)
-    assert r.status_code == 200
+    # Units with no product at all are still the layout.
+    assert _put_shop(client, h, [{"letter": "B", "shelves": [[None]]}], 1).status_code == 200
     assert _grid(_show_layout(client, show)) == {"B": [[("B1", None, None)]]}
     with app.app_context():
         assert shelves.spots(db.session.get(Show, show)) == {}
-    assert _put_show(client, h, show, [], 1).status_code == 409  # an older reading
+    # Nobody lays out one show apart from the shop.
+    body = {"version": 1, "units": units}
+    assert client.put(f"/api/shows/{show}/shelves/layout", json=body, headers=h).status_code == 405
+    text = {"shelves": [{"spot": "A1", "code": "RED"}]}
+    assert client.post(f"/api/shows/{show}/shelves", json=text, headers=h).status_code == 405
 
 
 def test_a_layout_typed_before_units_reads_as_one_shelf_per_letter(app, client, world, sign_in):
@@ -278,24 +311,20 @@ def test_a_layout_typed_before_units_reads_as_one_shelf_per_letter(app, client, 
     }
 
 
-def test_the_text_box_keeps_a_units_shelves_and_counts(app, client, world, sign_in):
+def test_spot_lines_keep_a_units_shelves_and_counts(app, client, world, sign_in):
     p = _products(app, world, "BLU")
-    h = sign_in(world["org"], "manager")
+    sign_in(world["org"], "manager")
     show = world["show"]
     units = [
         {"letter": "A", "shelves": [[{"skuId": p["RED"], "quantity": 2}, None], [None]]},
         {"letter": "C", "shelves": [[None]]},
     ]
-    assert _put_show(client, h, show, units, 0).status_code == 200
-    text = [
-        {"spot": "A1", "code": "RED"},
-        {"spot": "A3", "code": "RED"},
-        {"spot": "A5", "code": "BLU"},
-        {"spot": "B1", "code": "BLU"},
-    ]
-    r = client.post(f"/api/shows/{show}/shelves", json={"shelves": text}, headers=h)
-    assert r.status_code == 200, r.get_json()
-    # A unit not typed goes (the text replaces the layout); a number past a unit's end goes on
+    _lay(app, show, units)
+    with app.app_context():
+        lines = [("A1", "RED"), ("A3", "RED"), ("A5", "BLU"), ("B1", "BLU")]
+        shelves.save(db.session.get(Show, show), lines)
+        db.session.commit()
+    # A unit not typed goes (the lines replace the layout); a number past a unit's end goes on
     # its last shelf; a spot keeps its count only while its product stays.
     assert _grid(_show_layout(client, show)) == {
         "A": [
@@ -321,56 +350,50 @@ def test_copying_units_adds_them_under_the_next_free_letters(app, client, world,
         {"letter": "B", "shelves": [[{"skuId": p["BLU"]}], [None]]},
     ]
     assert _put_shop(client, h, shop_units, 0).status_code == 200
+    show = world["show"]  # a show from before, with units of its own
+    _lay(app, show, [{"letter": "A", "shelves": [[{"skuId": p["BLU"], "quantity": 4}, None]]}])
     with app.app_context():
         db.session.get(Sku, p["OLD"]).active = False
         db.session.commit()
-    show = world["show"]
-    r = _copy(client, h, **{"from": "shop", "to": show, "products": True})
+    # From a show, one unit with its products: A is taken here, so it comes as C.
+    r = _copy(client, h, **{"from": show, "letters": ["A"], "products": True})
     assert r.status_code == 200, r.get_json()
-    assert r.get_json()["came"] == 2
-    assert _grid(r.get_json()["layout"]) == {
-        "A": [[("A1", "RED", 2), ("A2", None, None)]],  # archived: an empty spot
-        "B": [[("B1", "BLU", None)], [("B2", None, None)]],
-    }
-    assert _last_words(app, "show.shelves") == (
-        "Laid out 2 shelf spots for a show, adding 2 units from the shop's shelves"
-    )
-    # Never over a unit that is there: again, they come as C and D.
-    r = _copy(client, h, **{"from": "shop", "to": show, "letters": ["b"], "products": False})
-    assert r.status_code == 200
-    assert _grid(r.get_json()["layout"])["C"] == [[("C1", None, None)], [("C2", None, None)]]
-    # From a show to the shop, one unit, its structure only.
-    r = _copy(client, h, **{"from": show, "to": "shop", "letters": ["A"], "products": False})
-    assert r.status_code == 200
-    assert _grid(r.get_json()["layout"])["C"] == [[("C1", None, None), ("C2", None, None)]]
+    assert r.get_json()["came"] == 1
+    assert _grid(r.get_json()["layout"])["C"] == [[("C1", "BLU", 4), ("C2", None, None)]]
     assert _last_words(app, "shelves.saved") == (
-        # The shop's A2 keeps its archived product: it is the shop's own, never copied.
-        "Laid out the shop's shelves: 3 shelving units, 3 spots with a product, "
+        "Laid out the shop's shelves: 3 shelving units, 4 spots with a product, "
         "adding 1 unit from another show"
     )
-    # Within one show: duplicate unit A.
-    r = _copy(client, h, **{"from": show, "to": show, "letters": ["A"], "products": True})
-    assert _grid(r.get_json()["layout"])["D"] == [[("D1", "RED", 2), ("D2", None, None)]]
+    # Within the shop: duplicate everything, its structure only; never over a unit that is
+    # there (D, E, F), and a product no longer in use never comes.
+    r = _copy(client, h, **{"from": "shop", "to": "shop", "products": False})
+    assert r.status_code == 200
+    got = _grid(r.get_json()["layout"])
+    assert [got[x] for x in "DEF"] == [
+        [[("D1", None, None), ("D2", None, None)]],
+        [[("E1", None, None)], [("E2", None, None)]],
+        [[("F1", None, None), ("F2", None, None)]],
+    ]
+    r = _copy(client, h, **{"from": "shop", "letters": ["a"], "products": True})
+    assert _grid(r.get_json()["layout"])["G"] == [[("G1", "RED", 2), ("G2", None, None)]]
+    # Units are copied into the shop's shelves only: every show uses those.
+    r = _copy(client, h, **{"from": "shop", "to": show, "products": True})
+    assert r.status_code == 400 and "copied into the shop's shelves" in r.get_json()["error"]
     sources = client.get("/api/shelves/sources").get_json()["sources"]
     shop = [u["letter"] for u in client.get("/api/shelves").get_json()["layout"]["units"]]
-    assert sources[0] == {"kind": "shop", "units": 3, "letters": shop}
-    theirs = [u["letter"] for u in _show_layout(client, show)["units"]]
-    assert [(s["showId"], s["letters"], s["units"]) for s in sources[1:]] == [
-        (show, theirs, len(theirs))
-    ]
+    assert sources[0] == {"kind": "shop", "units": 7, "letters": shop}
+    assert [(s["showId"], s["letters"], s["units"]) for s in sources[1:]] == [(show, ["A"], 1)]
 
 
 def test_a_copied_unit_keeps_its_letter_when_it_is_free(app, client, world, sign_in):
     """Its codes then still name the same spots: "C4" stays C4."""
     h = sign_in(world["org"], "manager")
-    units = [{"letter": x, "shelves": [[None]]} for x in "AC"]
-    assert _put_shop(client, h, units, 0).status_code == 200
-    r = _copy(client, h, **{"from": "shop", "to": world["show"], "products": True})
+    assert _put_shop(client, h, [{"letter": "A", "shelves": [[None]]}], 0).status_code == 200
+    _lay(app, world["show"], [{"letter": x, "shelves": [[None]]} for x in "AC"])
+    r = _copy(client, h, **{"from": world["show"], "letters": ["C"], "products": True})
     assert [u["letter"] for u in r.get_json()["layout"]["units"]] == ["A", "C"]
     # C is taken now: the copy of C takes the first letter free, B.
-    r = _copy(
-        client, h, **{"from": "shop", "to": world["show"], "letters": ["C"], "products": True}
-    )
+    r = _copy(client, h, **{"from": world["show"], "letters": ["C"], "products": True})
     assert [u["letter"] for u in r.get_json()["layout"]["units"]] == ["A", "C", "B"]
 
 
@@ -389,37 +412,33 @@ def test_copying_says_what_is_wrong(app, client, world, sign_in):
         db.session.add(theirs)
         db.session.commit()
         theirs_id = theirs.id
-    show = world["show"]
-    r = _copy(client, h, **{"from": "shop", "to": show, "products": True})
+    r = _copy(client, h, **{"from": "shop", "products": True})
     assert r.status_code == 400 and "no shelving units to copy" in r.get_json()["error"]
     units = [{"letter": x, "shelves": [[None]]} for x in "ABCDEFGHIJKLMNOPQRSTUVWXY"]
     assert _put_shop(client, h, units, 0).status_code == 200
     for body, words in [
-        ({"from": "shop", "to": show, "letters": ["Z"], "products": True}, "has no unit Z"),
-        ({"from": "shop", "to": show, "letters": ["A", "a"], "products": True}, "named twice"),
-        ({"from": "shop", "to": show, "letters": [], "products": True}, "list of letters"),
-        ({"from": theirs_id, "to": "shop", "products": True}, "a show of this shop"),
-        ({"from": "shop", "to": theirs_id, "products": True}, "a show of this shop"),
-        ({"from": "shop", "to": show, "products": "yes"}, "products come too"),
+        ({"from": "shop", "letters": ["Z"], "products": True}, "has no unit Z"),
+        ({"from": "shop", "letters": ["A", "a"], "products": True}, "named twice"),
+        ({"from": "shop", "letters": [], "products": True}, "list of letters"),
+        ({"from": theirs_id, "products": True}, "a show of this shop"),
+        ({"from": "shop", "to": world["show"], "products": True}, "into the shop's shelves"),
+        ({"from": "shop", "products": "yes"}, "products come too"),
         ({"from": "shop", "to": "shop", "letters": ["A", "B"], "products": True}, "room for 1"),
     ]:
         r = _copy(client, h, **body)
         assert r.status_code == 400 and words in r.get_json()["error"], (body, r.get_json())
 
 
-# ---------- once the show has wins its spots are fixed ----------
+# ---------- once a show on now has wins its spots are fixed ----------
 
 
-def test_once_a_show_has_wins_its_spots_are_fixed(app, client, world, sign_in):
+def test_once_a_show_on_now_has_wins_its_spots_are_fixed(app, client, world, sign_in):
     p = _products(app, world, "BLU")
     h = sign_in(world["org"], "manager")
-    show = world["show"]
     red, blu = {"skuId": p["RED"], "quantity": 2}, {"skuId": p["BLU"]}
     top = [red, {"skuId": p["BLU"]}, None, None]  # A1 RED, A2 BLU, A3 and A4 empty
-    assert (
-        _put_show(client, h, show, [{"letter": "A", "shelves": [top, [None]]}], 0).status_code
-        == 200
-    )
+    assert _put_shop(client, h, [{"letter": "A", "shelves": [top, [None]]}], 0).status_code == 200
+    show = _new_recording(app, world, "on-air")
     say_at(
         app,
         show,
@@ -433,17 +452,23 @@ def test_once_a_show_has_wins_its_spots_are_fixed(app, client, world, sign_in):
     )
     run(app, show)
     got = client.get(f"/api/shows/{show}/shelves").get_json()
-    # What the editor locks: the spots a winner typed after their win, never a viewer's.
+    # What is fixed: the spots a winner typed after their win, never a viewer's.
     assert (got["hasWins"], got["typedSpots"]) == (True, ["A1", "A3"])
+    shop = client.get("/api/shelves").get_json()
+    assert (shop["hasWins"], shop["typedSpots"]) == (True, ["A1", "A3"])
+    assert len(shop["liveWithWins"]) == 1
 
     def tried(top_, rest=([None],), more=()):
-        layout = _show_layout(client, show)
+        version = client.get("/api/shelves").get_json()["layout"]["version"]
         units = [{"letter": "A", "shelves": [top_, *rest]}, *more]
-        return _put_show(client, h, show, units, layout["version"])
+        return _put_shop(client, h, units, version)
 
-    # The product a winner picked cannot change, nor be taken off.
+    # The product a winner picked cannot change, nor be taken off; the whole save is refused,
+    # in words that name the show and the spot.
     r = tried([blu, {"skuId": p["BLU"]}, None, None])
     assert r.status_code == 409 and "A1" in r.get_json()["error"]
+    assert "is on now and has wins" in r.get_json()["error"]
+    assert client.get("/api/shelves").get_json()["layout"]["version"] == 1
     r = tried([None, {"skuId": p["BLU"]}, None, None])
     assert r.status_code == 409 and "A1" in r.get_json()["error"]
     # Numbers cannot shift: a spot added on the top shelf would make A5 another spot.
@@ -457,17 +482,22 @@ def test_once_a_show_has_wins_its_spots_are_fixed(app, client, world, sign_in):
         more=[{"letter": "B", "shelves": [[None]]}],
     )
     assert r.status_code == 200, r.get_json()
-    # A spot that is there cannot be taken away, even an empty one at the end.
-    r = tried([red, {"skuId": p["RED"]}, blu, None], rest=([None],))
-    assert r.status_code == 409 and "A6" in r.get_json()["error"]
-    assert _grid(_show_layout(client, show))["A"] == [
+    now = [
         [("A1", "RED", 0), ("A2", "RED", None), ("A3", "BLU", None), ("A4", None, None)],
         [("A5", None, None), ("A6", None, None)],
     ]
-    # The old text box is held to the same rule.
-    text = [{"spot": "A1", "code": "BLU"}]
-    r = client.post(f"/api/shows/{show}/shelves", json={"shelves": text}, headers=h)
-    assert r.status_code == 409
+    assert _grid(_show_layout(client, show))["A"] == now
+    # A spot that is there cannot be taken away, even an empty one at the end.
+    r = tried([red, {"skuId": p["RED"]}, blu, None], rest=([None],))
+    assert r.status_code == 409 and "A6" in r.get_json()["error"]
+    # Laid out from spot lines, the show is held to the same rule.
+    with app.app_context(), pytest.raises(shelf_layouts.Locked):
+        shelves.save(db.session.get(Show, show), [("A1", "BLU")])
+    # Once the show is over the shop's change goes through; the show keeps what it ended with.
+    _over(app, show)
+    assert tried([blu]).status_code == 200
+    assert _grid(_show_layout(client, show))["A"] == now
+    assert client.get("/api/shelves").get_json()["hasWins"] is False
 
 
 def test_the_rule_for_a_show_with_wins():
@@ -502,32 +532,21 @@ def test_reading_shelves_costs_the_same_for_many_units(
     h = sign_in(world["org"], "manager")
     p = _products(app, world, *(f"P{i}" for i in range(12)))
     skus = list(p.values())
+    urls = ("/api/shelves", f"/api/shows/{world['show']}/shelves")
 
     def lay(n):
         units = [
             {"letter": x, "shelves": [[{"skuId": skus[(i + j) % len(skus)]} for j in range(6)]]}
             for i, x in enumerate("ABCDEFGHIJKL"[:n])
         ]
-        for url, put in [
-            ("/api/shelves", lambda v: _put_shop(client, h, units, v)),
-            (
-                f"/api/shows/{world['show']}/shelves",
-                lambda v: _put_show(client, h, world["show"], units, v),
-            ),
-        ]:
-            version = client.get(url).get_json()["layout"]["version"]
-            assert put(version).status_code == 200
+        version = client.get("/api/shelves").get_json()["layout"]["version"]
+        assert _put_shop(client, h, units, version).status_code == 200
+        _lay(app, world["show"], units)
 
     lay(1)
-    few = [
-        measure(client, count_statements, u)
-        for u in ("/api/shelves", f"/api/shows/{world['show']}/shelves")
-    ]
+    few = [measure(client, count_statements, u) for u in urls]
     lay(12)
-    many = [
-        measure(client, count_statements, u)
-        for u in ("/api/shelves", f"/api/shows/{world['show']}/shelves")
-    ]
+    many = [measure(client, count_statements, u) for u in urls]
     assert many == few, (few, many)
 
 
@@ -540,10 +559,10 @@ def test_a_show_with_wins_costs_the_same_for_many_wins(
 ):
     p = _products(app, world, "BLU")
     h = sign_in(world["org"], "manager")
-    show = world["show"]
     top = [{"skuId": p["RED"]}, {"skuId": p["BLU"]}, None]
-    assert _put_show(client, h, show, [{"letter": "A", "shelves": [top]}], 0).status_code == 200
-    url = f"/api/shows/{show}/shelves"
+    assert _put_shop(client, h, [{"letter": "A", "shelves": [top]}], 0).status_code == 200
+    show = _new_recording(app, world, "many-wins")
+    urls = (f"/api/shows/{show}/shelves", "/api/shelves")
 
     def wins(first, n):
         lines = []
@@ -553,11 +572,45 @@ def test_a_show_with_wins_costs_the_same_for_many_wins(
         run(app, show)
 
     wins(0, 1)
-    few = measure(client, count_statements, url)
+    few = [measure(client, count_statements, u) for u in urls]
     wins(1, 8)
-    assert client.get(url).get_json()["typedSpots"] == ["A1", "A2", "A3"]
-    many = measure(client, count_statements, url)
+    assert client.get(urls[0]).get_json()["typedSpots"] == ["A1", "A2", "A3"]
+    assert client.get(urls[1]).get_json()["typedSpots"] == ["A1", "A2", "A3"]
+    many = [measure(client, count_statements, u) for u in urls]
     assert many == few, (few, many)
+
+
+def test_saving_the_shops_shelves_costs_the_same_however_many_shows_it_had(
+    app,
+    client,
+    world,
+    sign_in,
+    count_statements,  # noqa: F811
+):
+    """Only the shows on now take the save: the shows before are never even read."""
+    h = sign_in(world["org"], "manager")
+    units = [{"letter": "A", "shelves": [[{"skuId": world["red"]}, None]]}]
+    assert _put_shop(client, h, units, 0).status_code == 200
+    on_now = _new_recording(app, world, "on-now")
+
+    def old_shows(n, tag):
+        for i in range(n):
+            _lay(app, _new_recording(app, world, f"{tag}-{i}", began_ago=timedelta(days=4)), units)
+
+    def save():
+        version = client.get("/api/shelves").get_json()["layout"]["version"]
+        with count_statements() as n:
+            r = _put_shop(client, h, units, version)
+        assert r.status_code == 200, r.get_json()
+        return n.count
+
+    old_shows(1, "few")
+    save()  # warm
+    few = save()
+    old_shows(8, "many")
+    many = save()
+    assert many == few, (few, many)
+    assert _grid(_show_layout(client, on_now)) == {"A": [[("A1", "RED", None), ("A2", None, None)]]}
 
 
 def test_copy_sources_cost_the_same_for_many_shows(
@@ -567,7 +620,7 @@ def test_copy_sources_cost_the_same_for_many_shows(
     sign_in,
     count_statements,  # noqa: F811
 ):
-    h = sign_in(world["org"], "manager")
+    sign_in(world["org"], "manager")
 
     def shows(n):
         with app.app_context():
@@ -584,13 +637,12 @@ def test_copy_sources_cost_the_same_for_many_shows(
             db.session.commit()
             ids = [s.id for s in made]
         for i, sid in enumerate(ids):
-            units = [{"letter": "A", "shelves": [[None]]}]
-            if i % 2:  # half of them typed in the old box: letters come from their spots
-                text = [{"spot": "B2", "code": "RED"}]
-                r = client.post(f"/api/shows/{sid}/shelves", json={"shelves": text}, headers=h)
-                assert r.status_code == 200, r.get_json()
+            if i % 2:  # half of them laid out as spot lines: letters come from their spots
+                with app.app_context():
+                    shelves.save(db.session.get(Show, sid), [("B2", "RED")])
+                    db.session.commit()
             else:
-                assert _put_show(client, h, sid, units, 0).status_code == 200
+                _lay(app, sid, [{"letter": "A", "shelves": [[None]]}])
 
     shows(2)
     few = measure(client, count_statements, "/api/shelves/sources")

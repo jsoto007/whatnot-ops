@@ -636,9 +636,12 @@ def test_a_made_show_starts_with_the_shops_units_and_they_survive_the_fold(app, 
             [(s["spot"], s["skuId"], s["quantity"]) for s in row]
             for row in layout["units"][0]["shelves"]
         ] == [[("C1", shop["red"], 4)], [("C2", None, None)]]
-        assert [(r.code, r.sku_id) for r in db.session.scalars(select(ShowShelf))] == [
-            ("C1", shop["red"])
-        ]
+        # The recording keeps them after the fold. The shop's other show on now took them too,
+        # when they were saved (every show on now uses the shop's shelves).
+        assert {(r.show_id, r.code, r.sku_id) for r in db.session.scalars(select(ShowShelf))} == {
+            (rec, "C1", shop["red"]),
+            (shop["show"], "C1", shop["red"]),
+        }
 
 
 def test_two_shows_with_no_laptop_chat_merge_into_the_oldest(app, shop):

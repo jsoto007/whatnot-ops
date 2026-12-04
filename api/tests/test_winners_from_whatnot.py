@@ -541,13 +541,12 @@ def test_the_shelf_layout_is_the_shows_whichever_recording_it_was_typed_on(app, 
         _typed(a.id, 1, "buyer_a", "b4", T0 + timedelta(seconds=5), device_id=laptop)
         db.session.commit()
         assert shelves.suggest([sale])[sale.id]["spot"] == "B4"
-        # Laid out again from any recording: every one has the new layout, none the old.
-        shelves.save(c, [("C3", "BLUE")])
+        # Laid out again from any recording: every one has the new layout. B4 stays as it was
+        # (a winner typed it), and the new spot reaches all three.
+        shelves.save(c, [("B4", "RED"), ("C3", "BLUE")])
         db.session.commit()
         assert {(r.show_id, r.code) for r in db.session.scalars(select(ShowShelf))} == {
-            (a.id, "C3"),
-            (b.id, "C3"),
-            (c.id, "C3"),
+            (x, code) for x in (a.id, b.id, c.id) for code in ("B4", "C3")
         }
 
 

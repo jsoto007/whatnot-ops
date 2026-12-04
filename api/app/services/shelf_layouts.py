@@ -5,18 +5,22 @@ numbered spots. The numbers run on from the top shelf down, left to right, so "A
 seventh spot. A spot may be empty, and may say how many units were put on it. A unit's letter is
 its name: moving it on screen never changes a code.
 
-The shop has one layout of its own, laid out before any show (a show exists here only once a
-laptop starts recording it, or ten minutes into a show nobody records). A new winner's-pick show
-starts with a copy of it (`adopt`); changing the shop's later never changes a show that began. A
-show's own layout is the show's: like show_shelves, it is written to every recording of the same
-Whatnot show and read from the recording `shelves._sources` names.
+The shop has ONE layout, laid out on the Shelves page, and every show uses it until a person
+changes it (Javier's call, 2026-12-04, replacing "each show its own copy"). A show still keeps a
+copy of its own, because what its winners typed must keep naming what it named once the show is
+over: a new winner's-pick show takes the shop's when it is made (`adopt`), and each save of the
+shop's reaches every show that is not over yet (`following`, `_reach`). A show that is over keeps
+the layout it ended with. A show's copy is written to every recording of the same Whatnot show and
+read from the recording `shelves._sources` names. Nobody lays out one show apart from the shop.
 
 show_shelves stays what picks read (`shelves.spots`, `said`, the pick worker): every write here
 puts a show's spots that hold a product there too, in the same transaction, so the rules that turn
 a typed "B4" into a pick are unchanged.
 
 Once a show has a win its spots are fixed (`locked_changes`): a pick a winner typed must keep
-naming the product it named when it was typed.
+naming the product it named when it was typed. A save of the shop's that would break that for a
+show on air is refused as a whole, in words that name the show and the spot; once that show is
+over, the same change goes through.
 
 Every save is all or nothing and carries the version it was made from: a save from an older
 reading is refused (409), never lost.
@@ -26,7 +30,7 @@ import logging
 import string
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -307,7 +311,12 @@ def typed_spots(show: Show) -> list[str] | None:
     typed = _typed(sale_chat.recordings_of(show))
     if typed is None:
         return None
-    return sorted(typed, key=lambda code: (code[0], int(code[1:]) if code[1:].isdigit() else 0))
+    return sorted(typed, key=_in_order)
+
+
+def _in_order(code: str) -> tuple[str, int]:
+    """Shelf order: A2 before A10."""
+    return code[0], int(code[1:]) if code[1:].isdigit() else 0
 
 
 def _codes(units: list[Unit]) -> dict[str, tuple[int, int | None]]:
@@ -326,6 +335,109 @@ def locked_changes(
     spot a winner typed after their win, or None when that cannot be told (a laptop's clock)."""
     # TODO(human)
     raise NotImplementedError
+
+
+# ---------- the shows that use the shop's layout ----------
+
+# No show begun longer ago than this can still be on air (showend: 12 hours at most). It only
+# keeps the look-up small; whether a show is over is showend's to say.
+RECENT = timedelta(days=2)
+
+
+def following(org_id: int, now: datetime | None = None) -> list[Show]:
+    """The shows a save of the shop's layout reaches: every winner's-pick show that is not over
+    (`showend`; a recording not tied to a Whatnot show yet counts as on air for the same 12 hours
+    from its start), one recording for each Whatnot show (a save writes all its recordings). A
+    show sold one product per listing names its products by the listings, and a show that is over
+    keeps the layout it ended with."""
+    from . import sale_mode
+    from .whatnot import showend
+
+    now = now or datetime.now(UTC)
+    shows = db.session.scalars(
+        select(Show)
+        .where(Show.organization_id == org_id, Show.started_at >= now - RECENT)
+        .options(selectinload(Show.whatnot_show))
+        .order_by(Show.id)
+    ).all()
+    ends = showend.endings([s.whatnot_show for s in shows if s.whatnot_show is not None], now)
+    live = [
+        s
+        for s in shows
+        if (
+            not ends[id(s.whatnot_show)].over
+            if s.whatnot_show is not None
+            else now - s.started_at < showend.ON_AIR_AT_MOST
+        )
+    ]
+    modes = sale_mode.of_shows(live)
+    out: list[Show] = []
+    seen: set[tuple[str, int]] = set()
+    for s in live:
+        key = ("whatnot", s.whatnot_show_id) if s.whatnot_show_id is not None else ("show", s.id)
+        if modes[s.id][0] == sale_mode.WINNERS_PICK and key not in seen:
+            seen.add(key)
+            out.append(s)
+    return out
+
+
+def _called(show: Show) -> str:
+    """The show as people know it: "Tue, Dec 9 · Tech Drop"."""
+    day = f"{show.show_date:%a, %b} {show.show_date.day}"
+    title = show.whatnot_show.title if show.whatnot_show is not None else None
+    return f"{day} · {title}" if title else f"The show of {day}"
+
+
+def _for_shows(units: list[Unit], skus: dict[int, Sku]) -> list[Unit]:
+    """The shop's units as a show takes them: a product no longer in use comes as an empty spot
+    (a show is never handed one), each spot keeps its count."""
+    in_use = {k for k, sku in skus.items() if sku.active}
+    return [
+        Unit(u.letter, tuple(s if s.sku_id in in_use else Spot(s.number, s.shelf) for s in u.spots))
+        for u in units
+    ]
+
+
+def _reach(org_id: int, units: list[Unit], user_id: int | None) -> None:
+    """Every show on now takes the shop's layout as just saved, in the same transaction. A show
+    with wins is held to `locked_changes` like any save of it: a change it refuses refuses the
+    whole save, in words that name the show."""
+    shows = following(org_id)
+    if not shows:
+        return
+    copy_ = _for_shows(units, _skus(s.sku_id for u in units for s in u.spots if s.sku_id))
+    for show in shows:
+        try:
+            save_show(show, copy_, version=None, user_id=user_id)
+        except Locked as e:
+            raise Locked(f"{_called(show)} is on now and has wins. {e}") from None
+
+
+def live_locks(org_id: int) -> dict:
+    """For the Shelves page: the shows on now that have wins (`liveWithWins`, by name), and the
+    spots their winners typed after their win (`typedSpots`, shelf order; None when a laptop's
+    clock cannot tell, and then every spot with a product keeps it)."""
+    names: list[str] = []
+    typed: set[str] | None = set()
+    for show in following(org_id):
+        if not has_wins(show):
+            continue
+        names.append(_called(show))
+        got = _typed(sale_chat.recordings_of(show))
+        typed = None if got is None or typed is None else typed | got
+    return {
+        "hasWins": bool(names),
+        "liveWithWins": names,
+        "typedSpots": None if typed is None else sorted(typed, key=_in_order),
+    }
+
+
+def catch_up(org_id: int) -> None:
+    """After a person changes how a show or the shop sells: a show on now that has just become
+    winner's-pick takes the shop's layout, as a show made that way would have (`adopt`: only a
+    show with none). A show that is over is left as it was."""
+    for show in following(org_id):
+        adopt(show)
 
 
 # ---------- writing ----------
@@ -410,8 +522,8 @@ def _mirror(ids: list[int], units: list[Unit]) -> None:
 
 
 def save_shop(org_id: int, units: list[Unit], *, version: int | None, user_id: int | None):
-    """Replace the shop's own layout. `version` is the one the person read (None: not held to
-    one). Returns the new layout."""
+    """Replace the shop's layout, and with it the layout of every show on now (`_reach`).
+    `version` is the one the person read (None: not held to one). Returns the new layout."""
     _check_size(units)
     db.session.execute(
         pg_insert(ShelfLayout)
@@ -431,13 +543,15 @@ def save_shop(org_id: int, units: list[Unit], *, version: int | None, user_id: i
         raise Stale(STALE)
     _check_products(org_id, units, {s.sku_id for u in before for s in u.spots if s.sku_id})
     _replace([row], units, current + 1, user_id)
+    _reach(org_id, units, user_id)
     return shop_layout(org_id)
 
 
 def save_show(show: Show, units: list[Unit], *, version: int | None, user_id: int | None):
-    """Replace the show's layout, on every recording of it. `version` is the one the person
-    read (None: not held to one). Once the show has a win, `locked_changes` decides. Returns
-    the new layout."""
+    """Replace the show's layout, on every recording of it: the shop's save reaching a show on
+    now (`_reach`), a merge or split carrying one, and tests laying a show out. Nobody lays out
+    one show apart from the shop. `version` is the one read (None: not held to one). Once the
+    show has a win, `locked_changes` decides. Returns the new layout."""
     _check_size(units)
     ids = sale_chat.recordings_of(show)
     # Two saves at once for one show: the second waits, then is held to the version it read.
@@ -461,8 +575,8 @@ def save_show(show: Show, units: list[Unit], *, version: int | None, user_id: in
 
 
 def save_typed(show: Show, chosen: dict[str, int], *, user_id: int | None = None) -> None:
-    """The Shelves tab's text box (spot lines, `chosen` is spot → product) until the editor
-    replaces it: a unit per letter typed, replacing the layout. A unit laid out already keeps
+    """A show laid out from spot lines (`shelves.save`, `chosen` is spot → product): a unit
+    per letter typed, replacing the layout. A unit laid out already keeps
     where each of its spots stands and the count of a spot whose product stays; a number past
     its end goes on its last shelf."""
     before, _, _ = _show_state(show)
@@ -557,8 +671,8 @@ def adopt(show: Show) -> None:
     """A show just made starts with the shop's layout: a product no longer in use comes as an
     empty spot, each spot keeps its count. Only a winner's-pick show (a show sold one product
     per listing names its products by the listings) and only when it has no layout yet. Never
-    fails the caller (a laptop's upload, Whatnot's show read): a show left without the copy is
-    laid out from its own page."""
+    fails the caller (a laptop's upload, Whatnot's show read): a show left without the copy
+    takes the shop's at its next save (`_reach`)."""
     from . import sale_mode
 
     try:
@@ -570,14 +684,7 @@ def adopt(show: Show) -> None:
             units, skus, _ = _shop_state(show.organization_id)
             if not units:
                 return
-            in_use = {k for k, sku in skus.items() if sku.active}
-            units = [
-                Unit(
-                    u.letter,
-                    tuple(s if s.sku_id in in_use else Spot(s.number, s.shelf) for s in u.spots),
-                )
-                for u in units
-            ]
+            units = _for_shows(units, skus)
             _replace(_show_rows(show.organization_id, [show.id]), units, 1, None)
             _mirror([show.id], units)
     except Exception:
