@@ -352,3 +352,23 @@ def test_a_giveaway_older_than_the_giveaways_list_still_holds_its_buyers_box(
     found, _ = board(client, shop)
     assert found["made_up_paid"]["tab"] == "review"
     assert [g["product"] for g in found["made_up_paid"]["giveaways"]] == [None]
+
+
+def test_a_decline_paid_on_a_retry_holds_nothing_on_the_board(app, shop):
+    """A card declined at the win and paid on a later Whatnot order is not a declined payment
+    (`orders.paid_on_retry`): applying the orders answers its question, so the decline never
+    keeps the buyer's box in Need review. Only what the paid win itself still waits on may."""
+    from tests.test_paid_on_retry import declined_then_paid
+
+    declined_then_paid(app, shop, [("made_up_retry", wo.LOT, 1100)])
+    with app.app_context():
+        asked = db.session.scalars(
+            select(ReviewItem).where(ReviewItem.reason == "payment_declined")
+        ).all()
+        # The decline was asked, then answered.
+        assert [i.status.value for i in asked] == ["resolved"]
+        show = db.session.get(Show, shop["show"])
+        found, _ = order_board._buyers(show.organization_id, {show.id})
+        b = found[show.id][order_board.key("made_up_retry")]
+        assert "payment_declined" not in b.reasons
+        assert not {f"r{i.id}" for i in asked} & b.keys
