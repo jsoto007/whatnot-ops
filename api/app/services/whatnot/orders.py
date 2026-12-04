@@ -311,6 +311,13 @@ def orders_of_the_win(line: ParsedEvent, rows: list[Row]) -> list[Row]:
     ]
 
 
+def _unreadable(rows: list[Row]) -> bool:
+    """Whether one of these order items (one buyer's) is one the app cannot read: no listing
+    title, or a state it does not know. Every apply leaves such an order out, so it may be the
+    very win a held-back line is the only trace of."""
+    return any(not row.item or row.status == "unknown" for row in rows)
+
+
 def recorded_already(show: Show, line: ParsedEvent) -> list[int]:
     """The sales here that already record the win this line is about, by Whatnot's orders
     (their ids), or [] when nothing says so. Review's "Record it" is refused for such a line
@@ -332,7 +339,7 @@ def recorded_already(show: Show, line: ParsedEvent) -> list[int]:
     if _may_hide(info):
         return []
     buyer = line.buyer_username.lower()
-    if any(r.buyer.lower() == buyer and (not r.item or r.status == "unknown") for r in rows):
+    if _unreadable([row for row in rows if row.buyer.lower() == buyer]):
         return []
     same = orders_of_the_win(line, rows)
     if not same:
@@ -1466,7 +1473,11 @@ def _answer_duplicates(plan: Plan, show_ids: list[int]) -> int:
         ev = lines.get(item.event_id)
         if ev is None or ev.id in made or not ev.buyer_username:
             continue
-        same = _orders_for(ev, by_buyer.get(ev.buyer_username.lower(), []))
+        theirs = by_buyer.get(ev.buyer_username.lower(), [])
+        if _unreadable(theirs):
+            continue  # an order of theirs the app cannot read may be this very win
+        # The same rule as Review's refusal (`recorded_already`), so the two never disagree.
+        same = orders_of_the_win(ev, theirs)
         if not same or not all(recorded(row) for row in same):
             continue
         item.status = ReviewStatus.resolved
@@ -1479,34 +1490,6 @@ def _answer_duplicates(plan: Plan, show_ids: list[int]) -> int:
         item.resolved_at = now
         answered += 1
     return answered
-
-
-def _orders_for(line: ParsedEvent, rows: list[Row]) -> list[Row]:
-    """Whatnot's order items that could be this held-back win line's win: paid or pending
-    (Whatnot made the order; a pending one's payment is only unsettled; a failed or void
-    attempt is no win), and the same win by `pipeline.same_win` with the order's discount.
-    `rows` are the buyer's order items in the show. The order's time is when the lot was
-    won: a declined card's first attempt when it was retried.
-
-    The question is settled when there is at least one and EVERY one has its sale here: one
-    left unrecorded (sent to a person, or not applied yet) may be exactly the win this line
-    is the only trace of."""
-    won = pipeline._won_at(line)
-    return [
-        row
-        for row in rows
-        if row.status in ("paid", "pending")
-        and pipeline.same_win(
-            row.item,
-            row.price_cents,
-            row.first_ordered_at or row.ordered_at,
-            line.item_text,
-            line.price_cents,
-            won,
-            discount_a=_unit_off(row),
-        )
-        is not None
-    ]
 
 
 # How long an apply whose shows kept changing (or whose made show was merged away) waits

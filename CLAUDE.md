@@ -259,10 +259,18 @@ commands.
   (`pipeline.same_win`) has its sale here (`whatnot/orders._answer_duplicates`). Only the
   questions about a LINE: one about a sale ("cancel it if it is the same win") stays a
   person's. Only where Whatnot decides (`decides`) and no order of the show may hide its
-  buyer (`_may_hide`); a question whose row a person holds is skipped (SKIP LOCKED). It
-  moves no stock: a real second win is recorded by its own order. A parse that holds a line
-  back queues the show's apply (`pipeline.ask_orders`), so it is not left waiting for the
-  next order.
+  buyer (`_may_hide`), nor while the buyer has an order the app cannot read (no title, a
+  state it does not know: `_unreadable`); a question whose row a person holds is skipped
+  (SKIP LOCKED). It moves no stock: a real second win is recorded by its own order. A parse
+  that holds a line back queues the show's apply (`pipeline.ask_orders`), so it is not left
+  waiting for the next order. **Review's "Record it" never sells such a win twice**
+  (`record_sale_from_event`, a person's and the AI's, any held-back line, "low confidence"
+  too): by the same rule (`orders_of_the_win`, `whatnot/orders.recorded_already`) it is
+  refused, naming the sale, for a line held back after the last apply. The check holds the
+  show's parse lock, try-only (a busy show answers "try again"). It never claims an order's
+  sale for the line (`claim_order_sale`): a held-back line is mostly a copy of a win that
+  has its line already. Compare only keeps the person's word: nothing there records a real
+  second win by itself.
 - **A sale's products are rows** (`services/sale_items.py`, table `sale_items`). A sale
   can hold several products ("two for one") and any of them can be changed any number of
   times. Stock is held row by row: the sale's FIRST row keeps the sale's own keys in the
@@ -387,15 +395,7 @@ commands.
   keep changing); a failed order that a later paid order of the same win retried is left
   out (`orders._skip_retried`); an order with no sale becomes one
   (`pipeline.create_sale_from_order`), and a later win line claims it
-  (`claim_order_sale`) instead of making a second. **Review's "Record it" never sells a win
-  twice** (`record_sale_from_event`, a person's and the AI's): where Whatnot decides
-  (`decides`) it is refused, naming the sale, once every paid order of the buyer that could
-  be the win (`pipeline.same_win`) is tied to a standing sale here
-  (`whatnot/orders.recorded_already`; not while an order with no buyer or items may be it,
-  `_may_hide`, nor while the buyer has an order the app cannot read). The check holds the
-  show's parse lock, try-only (a busy show answers "try again"). It never claims an order's
-  sale for the line: a held-back line is mostly a copy of a win that has its line already.
-  Compare only keeps the person's word: nothing there records a real second win by itself. A recording belongs to the show its page address names
+  (`claim_order_sale`) instead of making a second. A recording belongs to the show its page address names
   (`/live/<id>`); the clock is only the fallback, never for a recording made on another
   stream's page when the show has its own (`sync.link_recordings`). A link is written with
   `sync.tie`, which leaves `Show.updated_at` alone: that column means "chat last arrived"
