@@ -60,6 +60,7 @@ WHATNOT_ORDER_ACTION = {
     "gave_way": "cancelled because the auction went to another win",
     "unmatched": "for a person to check",
     "uncovered": "with no order on Whatnot",
+    "duplicates_answered": "questions about a win seen twice answered by Whatnot's orders",
 }
 
 

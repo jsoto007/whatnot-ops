@@ -204,6 +204,7 @@ const WHATNOT_APPLIED: Record<string, string> = {
   gave_way: 'cancelled, the auction went to another win',
   unmatched: 'sent to Review',
   uncovered: 'with no order on Whatnot, sent to Review',
+  duplicates_answered: 'questions about a win seen twice answered by Whatnot\'s orders',
 }
 export const whatnotAppliedLabel = (a: string): string => WHATNOT_APPLIED[a] ?? 'left alone'
 

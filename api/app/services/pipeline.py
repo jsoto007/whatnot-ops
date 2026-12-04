@@ -66,6 +66,9 @@ class Stats:
     parsed: int = 0
     sales: int = 0
     reviews: int = 0
+    # Win lines held back as "is this a separate sale?": Whatnot's orders may answer them
+    # (`whatnot/orders._answer_duplicates`), so the job asks for an apply.
+    held: int = 0
 
 
 # ---------- review helpers ----------
@@ -1550,6 +1553,7 @@ def process_show(
                     event_id=ev.id,
                 )
                 stats.reviews += 1
+                stats.held += 1
                 continue
             if c.confidence < 0.8:
                 # A copy of a line a person already recorded must say so, or confirming
@@ -1557,6 +1561,7 @@ def process_show(
                 if not from_player and (copy := _same_chat_line_near(show, m, ev)) is not None:
                     _review_chat_copy(show, m, ev, *copy)
                     stats.reviews += 1
+                    stats.held += 1
                     continue
                 if c.rule == "player_win_price_check":
                     summary = (
@@ -1599,10 +1604,12 @@ def process_show(
                     event_id=ev.id,
                 )
                 stats.reviews += 1
+                stats.held += 1
                 continue
             if not from_player and (copy := _same_chat_line_near(show, m, ev)) is not None:
                 _review_chat_copy(show, m, ev, *copy)
                 stats.reviews += 1
+                stats.held += 1
                 continue
             if from_player and (other := _same_win_elsewhere(show, ev, m)) is not None:
                 read_as = (
@@ -1622,6 +1629,7 @@ def process_show(
                     event_id=ev.id,
                 )
                 stats.reviews += 1
+                stats.held += 1
                 continue
             if claim_order_sale(show, ev) is not None:
                 continue  # Whatnot's order already made this sale; the line is its evidence
@@ -1908,7 +1916,7 @@ def _parse_show_job(payload: dict) -> None:
     show_id, reparse = int(payload["show_id"]), bool(payload.get("reparse"))
     try:
         # Inline (dev, e2e) there is no queue to come back through: wait for the holder.
-        process_show(show_id, reparse=reparse, wait=inline())
+        stats = process_show(show_id, reparse=reparse, wait=inline())
     except ParseBusy:
         # Someone else holds the show: come back shortly rather than spend an attempt. The
         # holder may not see lines committed after it started, so this run is still needed.
@@ -1916,6 +1924,29 @@ def _parse_show_job(payload: dict) -> None:
         show = db.session.get(Show, show_id)
         if show is not None:
             schedule_parse(show, reparse=reparse, delay_s=BUSY_RETRY_S)
+        return
+    ask_orders(show_id, stats)
+
+
+def ask_orders(show_id: int, stats: Stats) -> None:
+    """After a parse that held win lines back as "is this a separate sale?": queue the apply
+    of the show's Whatnot orders, which may answer them (`whatnot/orders._answer_duplicates`).
+    Without it, a line held back after the show's last order was applied waits for the next
+    order: after the last win, the hour-later read. Only once the show is off the air, only
+    in "auto" (`sync.queue_apply`), once per show however many parses ask (its dedupe key)."""
+    if not stats.held:
+        return
+    show = db.session.get(Show, show_id)
+    if show is None or show.whatnot_show_id is None:
+        return
+    from ..models import WhatnotShow
+    from .whatnot import showend, sync
+
+    ws = db.session.get(WhatnotShow, show.whatnot_show_id)
+    # On air, every order Whatnot makes queues the apply already (`sync.queue_apply`): one
+    # more per parse would only re-plan the whole show again and again.
+    if ws is not None and not showend.on_air([ws]):
+        sync.queue_apply(show.organization_id, [ws.whatnot_id])
 
 
 BUSY_RETRY_S = 5
