@@ -1,7 +1,7 @@
 """shelf layouts
 
 Revision ID: 7b3e5d91c4a8
-Revises: c210bb2a6355
+Revises: 7d3e9a41c0b2
 Create Date: 2026-12-04 15:00:00
 
 Shelving units (Javier's calls, 2026-12-04): a layout is the shop's own (show_id NULL, one per
@@ -20,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "7b3e5d91c4a8"
-down_revision = "c210bb2a6355"
+down_revision = "7d3e9a41c0b2"
 branch_labels = None
 depends_on = None
 
