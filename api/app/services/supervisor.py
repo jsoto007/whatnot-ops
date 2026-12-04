@@ -368,11 +368,16 @@ def _candidates(org_id: int, title: str = "") -> list[dict]:
     return out
 
 
-def _apply_classify_sale(item: ReviewItem) -> Sale | None:
+def _apply_classify_sale(item: ReviewItem, *, quiet: bool = True) -> Sale | None:
+    """Record the line as a sale. The AI's own apply is `quiet`: a refusal leaves the item
+    open for a person. A person pressing Apply on the suggestion gets the refusal ("already
+    recorded as sale #N", "try again"), so nothing is marked decided that was not."""
     try:
         sale = pipeline.record_sale_from_event(item)
     except pipeline.ReviewError:
-        return None  # not a sale line, or already recorded by a person
+        if not quiet:
+            raise
+        return None  # not a sale line, already recorded, or Whatnot's order has the win
     item.status = ReviewStatus.resolved
     item.resolution = {"action": "classify_sale", "saleId": sale.id, "by": "ai"}
     item.resolved_at = datetime.now(UTC)
@@ -424,7 +429,7 @@ def apply_proposal(item: ReviewItem, *, actor: Actor, user=None) -> ReviewItem:
         if status is SaleStatus.payment_failed:
             pipeline.review_decline(sale)
     elif action == "classify_sale":
-        _apply_classify_sale(item)
+        _apply_classify_sale(item, quiet=user is None)
         return item
     elif action == "dismiss":
         pipeline.refuse_ignoring(item)  # a paid win to pick is named, never ignored

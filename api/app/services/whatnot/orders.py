@@ -283,6 +283,79 @@ def _unit_off(row: Row) -> tuple[int, int] | None:
     return pipeline.unit_discount(row.discount_cents, row.quantity, row.order_lines)
 
 
+def orders_of_the_win(line: ParsedEvent, rows: list[Row]) -> list[Row]:
+    """Whatnot's order items that could be the win a win line is about: the line's buyer's,
+    paid or pending (Whatnot made the order; a pending one's payment is only unsettled; a
+    failed or void attempt is no win), and the same win by `pipeline.same_win` with the
+    order's discount. The order's time is when the lot was won: a declined card's first
+    attempt when it was retried (`_skip_retried`)."""
+    buyer = (line.buyer_username or "").lower()
+    if not buyer:
+        return []
+    won = pipeline._won_at(line)
+    return [
+        row
+        for row in rows
+        if row.buyer.lower() == buyer
+        and row.status in ("paid", "pending")
+        and pipeline.same_win(
+            row.item,
+            row.price_cents,
+            row.first_ordered_at or row.ordered_at,
+            line.item_text,
+            line.price_cents,
+            won,
+            discount_a=_unit_off(row),
+        )
+        is not None
+    ]
+
+
+def _unreadable(rows: list[Row]) -> bool:
+    """Whether one of these order items (one buyer's) is one the app cannot read: no listing
+    title, or a state it does not know. Every apply leaves such an order out, so it may be the
+    very win a held-back line is the only trace of."""
+    return any(not row.item or row.status == "unknown" for row in rows)
+
+
+def recorded_already(show: Show, line: ParsedEvent) -> list[int]:
+    """The sales here that already record the win this line is about, by Whatnot's orders
+    (their ids), or [] when nothing says so. Review's "Record it" is refused for such a line
+    (`pipeline.record_sale_from_event`): one win, one sale.
+
+    Only where Whatnot decides (`decides`): a real second win then comes with its own order,
+    which records it by itself, so the refusal loses nothing. Never while an order of the
+    show that may be paid has no buyer or no items yet (`_may_hide`): it may be this very
+    win, and an order with no buyer never becomes a sale. Nor while the buyer has an order
+    the app cannot read (no listing title, a state it does not know): it is left out of every
+    apply, so if it is this win, nothing but this line would ever record it. Every order item
+    that could be the win (`orders_of_the_win`) must be tied to a standing sale carrying its
+    order's id, as the last apply left it (an order stored but not applied yet is tied to
+    nothing), and there must be at least one: an order left without its sale may be exactly
+    the win this line is the only trace of. Reads the show's orders once; changes nothing."""
+    if not line.buyer_username or not decides(show):
+        return []
+    rows, info = rows_for(whatnot_show_of(show))
+    if _may_hide(info):
+        return []
+    buyer = line.buyer_username.lower()
+    if _unreadable([row for row in rows if row.buyer.lower() == buyer]):
+        return []
+    same = orders_of_the_win(line, rows)
+    if not same:
+        return []
+    # `sale_hint` is the order item's stored sale. A retried order may inherit its failed
+    # attempt's (`_skip_retried`): that sale carries another order's id, so it does not count.
+    sales = reconcile.load_sales(row.sale_hint for row in same)
+    held: set[int] = set()
+    for row in same:
+        sale = sales.get(row.sale_hint) if row.sale_hint else None
+        if sale is None or sale.status not in STANDING or sale.external_order_id != row.external_id:
+            return []
+        held.add(sale.id)
+    return sorted(held)
+
+
 def _retry_key(failed: Row, paid: Row) -> tuple | None:
     """Whether `paid` can be the retry of the declined attempt `failed`: the same win by
     `pipeline.same_win`, each order's price read after its own discount ($25.00 declined,
@@ -1400,7 +1473,11 @@ def _answer_duplicates(plan: Plan, show_ids: list[int]) -> int:
         ev = lines.get(item.event_id)
         if ev is None or ev.id in made or not ev.buyer_username:
             continue
-        same = _orders_for(ev, by_buyer.get(ev.buyer_username.lower(), []))
+        theirs = by_buyer.get(ev.buyer_username.lower(), [])
+        if _unreadable(theirs):
+            continue  # an order of theirs the app cannot read may be this very win
+        # The same rule as Review's refusal (`recorded_already`), so the two never disagree.
+        same = orders_of_the_win(ev, theirs)
         if not same or not all(recorded(row) for row in same):
             continue
         item.status = ReviewStatus.resolved
@@ -1413,34 +1490,6 @@ def _answer_duplicates(plan: Plan, show_ids: list[int]) -> int:
         item.resolved_at = now
         answered += 1
     return answered
-
-
-def _orders_for(line: ParsedEvent, rows: list[Row]) -> list[Row]:
-    """Whatnot's order items that could be this held-back win line's win: paid or pending
-    (Whatnot made the order; a pending one's payment is only unsettled; a failed or void
-    attempt is no win), and the same win by `pipeline.same_win` with the order's discount.
-    `rows` are the buyer's order items in the show. The order's time is when the lot was
-    won: a declined card's first attempt when it was retried.
-
-    The question is settled when there is at least one and EVERY one has its sale here: one
-    left unrecorded (sent to a person, or not applied yet) may be exactly the win this line
-    is the only trace of."""
-    won = pipeline._won_at(line)
-    return [
-        row
-        for row in rows
-        if row.status in ("paid", "pending")
-        and pipeline.same_win(
-            row.item,
-            row.price_cents,
-            row.first_ordered_at or row.ordered_at,
-            line.item_text,
-            line.price_cents,
-            won,
-            discount_a=_unit_off(row),
-        )
-        is not None
-    ]
 
 
 # How long an apply whose shows kept changing (or whose made show was merged away) waits

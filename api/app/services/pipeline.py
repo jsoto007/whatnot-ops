@@ -1991,21 +1991,62 @@ def _status(value) -> SaleStatus:
 def record_sale_from_event(item: ReviewItem) -> Sale:
     """Turn the sale-shaped line behind a review item into a real sale: the same
     create_sale() the rules use (SKU match, reserve, or an unmatched_item review).
-    Idempotent: a line that already has a sale is refused, never duplicated."""
+    Idempotent: a line that already has a sale is refused, never duplicated, and so is one
+    whose win Whatnot's orders already tie to a sale here (`_refuse_recording_twice`): one
+    win, one sale. Every refusal comes before anything is written: the AI's caller swallows
+    it without a rollback.
+
+    Never `claim_order_sale` here: a held-back line is mostly a copy of a win that already
+    has its line, and claiming it would hand it to ANOTHER win's order sale (its win time,
+    so the chat its pick is read from, and, for a line with no price, its paid price)."""
     ev = db.session.get(ParsedEvent, item.event_id) if item.event_id else None
     show = db.session.get(Show, item.show_id) if item.show_id else None
     if ev is None or show is None or ev.kind is not EventKind.sale:
         raise ReviewError("this line is not a sale line; nothing to record")
-    existing = db.session.scalar(select(Sale.id).where(Sale.event_id == ev.id))
-    if existing is not None:
-        raise ReviewError(f"this line is already sale #{existing}", 409)
     if not ev.buyer_username:
         raise ReviewError("the line names no buyer; nothing to record")
     # The buyer's order is looked up case-blind and made if missing: under the buyer's lock,
     # like the parser and the order sync, or two spellings could each make one.
     _lock_buyer(show.organization_id, ev.buyer_username)
+    # Under the lock: a person and the AI recording the same line one after the other must
+    # see each other's sale (the unique event id would otherwise fail the second with a 500).
+    existing = db.session.scalar(select(Sale.id).where(Sale.event_id == ev.id))
+    if existing is not None:
+        raise ReviewError(f"this line is already sale #{existing}", 409)
+    _refuse_recording_twice(show, ev)
     sku = match_sku(show.organization_id, ev.item_text) if ev.item_text else None
     return create_sale(show, ev, sku=sku)
+
+
+def _refuse_recording_twice(show: Show, ev: ParsedEvent) -> None:
+    """Refuse a line whose win Whatnot's orders already tie to a sale here
+    (`whatnot/orders.recorded_already`): recording it would sell one win twice and hold its
+    stock again. Only where Whatnot decides; in Compare only the person's word stands (no
+    order would record a real second win by itself there).
+
+    Whatnot's apply ties orders to sales under the show's parse lock, not the buyer's: it is
+    held here too, or an apply in flight could tie this win a moment after the check found
+    it untied. Never waited for: the buyer's lock is already held, and the parser and the
+    apply take the show's lock first, then the buyer's. A busy show answers "try again"."""
+    from .whatnot import orders as whatnot_orders
+
+    if not whatnot_orders.decides(show):
+        return
+    if not _lock_show(show.id):
+        raise ReviewError(
+            "This show's chat or Whatnot's orders are being read right now. "
+            "Try again in a few seconds.",
+            409,
+        )
+    held = whatnot_orders.recorded_already(show, ev)
+    if held:
+        sales = " and ".join(f"sale #{i}" for i in held)
+        raise ReviewError(
+            f"Whatnot's order for this win is already recorded here as {sales}, so it was "
+            "not recorded again. Choose Ignore. If it really was a second win, its own order "
+            "on Whatnot will record it.",
+            409,
+        )
 
 
 def must_name(sale: Sale | None) -> bool:
