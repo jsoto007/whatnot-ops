@@ -312,7 +312,9 @@ commands.
   is Need review (cancelled ones can be hidden on the page, never by the server); the rest is
   Ready to pack. A buyer who won only a giveaway is a row like an order, marked "Giveaway", with
   no Order row and no sale. A manager's "Mark ready to pack" (`pack_overrides`, `review.act`,
-  audited) moves a held box to Ready to pack. It stores the keys of what held the box
+  audited) moves a held box to Ready to pack, never for an open order (Javier's call,
+  2026-12-04: such an order cannot start picking, so a cancel would restock a unit already in
+  the box). It stores the keys of what held the box
   (`covered`: question, waiting win, cancel and giveaway ids); any other key, however old or
   late-read, puts the box back. It never covers `DOUBT` (a card in doubt, a lot two buyers won:
   Whatnot decides; a box packed past one is restocked behind the packer's back) and changes no

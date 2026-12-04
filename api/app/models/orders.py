@@ -69,10 +69,13 @@ class Order(db.Model):
 
 class PackOverride(db.Model):
     """A manager's word that a buyer's box in one show may be packed although something about
-    it still waits for a person (the Orders page's "Mark ready to pack", `order_board`). It
-    covers what was open when it was given: anything that opens later (a new win, a decline,
-    another giveaway) puts the buyer back in Need review. It changes no order, sale or stock,
-    and no gate: the app still refuses to start picking a box whose card is in doubt."""
+    it still waits for a person (the Orders page's "Mark ready to pack", `order_board`). Only
+    for an order that is not open: one still waiting for a product cannot start picking, so a
+    cancel would restock a unit already in the box. It covers what held the box when it was
+    given: anything that holds it later (a win waiting for its product, a question, a decline,
+    another giveaway) puts the buyer back in Need review; a new win that is paid and named holds
+    nothing and joins the box. It changes no order, sale or stock, and no gate: the app still
+    refuses to start picking a box whose card is in doubt."""
 
     __tablename__ = "pack_overrides"
     __table_args__ = (

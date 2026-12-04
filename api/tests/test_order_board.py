@@ -4,10 +4,19 @@ against the in-memory fake Whatnot; buyer names are made up."""
 
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db import db
-from app.models import AuditLog, Order, OrderStatus, ReviewItem, Sale, Show, WhatnotOrder
+from app.models import (
+    AuditLog,
+    Order,
+    OrderStatus,
+    PackOverride,
+    ReviewItem,
+    Sale,
+    Show,
+    WhatnotOrder,
+)
 from app.services import buyers, order_board
 from tests import test_whatnot_orders as wo
 from tests.test_giveaways import give
@@ -120,9 +129,10 @@ def test_a_shipped_box_is_done_even_with_a_giveaway_still_unnamed(app, client, s
 
 
 def test_a_manager_marks_a_box_ready_and_anything_new_brings_it_back(app, client, shop, sign_in):
-    order(shop, "made_up_picks", CHOICE)
+    order(shop, "made_up_picks", "Red bundle")
     read(app, shop)
     apply(app, shop)
+    _question(app, shop, "made_up_picks", "no_payment_record")  # holds a paid box
     url = f"/api/orders/shows/{shop['show']}/ready"
     packer = sign_in(shop["org"], "fulfillment")
     assert client.post(url, json={"buyer": "made_up_picks"}, headers=packer).status_code == 403
@@ -138,7 +148,7 @@ def test_a_manager_marks_a_box_ready_and_anything_new_brings_it_back(app, client
     with app.app_context():
         # It changed no order and no sale: the app's own gates still stand.
         o = db.session.scalar(select(Order).where(Order.buyer_username == "made_up_picks"))
-        assert o.status is OrderStatus.open
+        assert o.status is OrderStatus.paid
         assert [a.action for a in db.session.scalars(select(AuditLog))][-1] == "orders.marked_ready"
         # A question that opens later (the same win read twice, say) puts the box back.
         sale = db.session.scalar(select(Sale).where(Sale.buyer_username == "made_up_picks"))
@@ -266,9 +276,10 @@ def test_a_possible_duplicate_or_unlisted_sale_holds_the_box_and_stays_off_the_p
 def test_a_giveaway_read_after_the_mark_brings_the_box_back_whenever_it_was_won(
     app, client, shop, sign_in
 ):
-    order(shop, "made_up_picks", CHOICE)
+    order(shop, "made_up_picks", "Red bundle")
     read(app, shop)
     apply(app, shop)
+    _question(app, shop, "made_up_picks", "no_payment_record")  # holds a paid box
     h = sign_in(shop["org"], "manager")
     url = f"/api/orders/shows/{shop['show']}/ready"
     assert client.post(url, json={"buyer": "made_up_picks"}, headers=h).status_code == 200
@@ -280,10 +291,11 @@ def test_a_giveaway_read_after_the_mark_brings_the_box_back_whenever_it_was_won(
 
 
 def test_a_giveaway_whatnot_cancels_after_the_mark_brings_the_box_back(app, client, shop, sign_in):
-    order(shop, "made_up_picks", CHOICE)
+    order(shop, "made_up_picks", "Red bundle")
     g = give(shop, buyer="made_up_picks")
     read(app, shop)
     apply(app, shop)
+    _question(app, shop, "made_up_picks", "no_payment_record")  # holds a paid box
     h = sign_in(shop["org"], "manager")
     name_giveaway(client, shop, h, "made_up_picks")
     url = f"/api/orders/shows/{shop['show']}/ready"
@@ -372,3 +384,27 @@ def test_a_decline_paid_on_a_retry_holds_nothing_on_the_board(app, shop):
         b = found[show.id][order_board.key("made_up_retry")]
         assert "payment_declined" not in b.reasons
         assert not {f"r{i.id}" for i in asked} & b.keys
+
+
+def test_an_open_order_is_never_marked_ready_to_pack(app, client, shop, sign_in):
+    """A box whose order is still open (a "CHOOSE ANY" win nobody named) cannot start picking,
+    so a cancel there would restock a unit already in the box with no "take it out" note.
+    Javier's call (2026-12-04): only an order that is not open may be marked."""
+    order(shop, "made_up_picks", CHOICE)
+    order(shop, "made_up_picks", "Red bundle")  # a named win in the same box
+    read(app, shop)
+    apply(app, shop)
+    h = sign_in(shop["org"], "manager")
+    found, _ = board(client, shop)
+    assert found["made_up_picks"]["tab"] == "review"
+    assert not found["made_up_picks"]["mayMarkReady"]
+    r = client.post(
+        f"/api/orders/shows/{shop['show']}/ready", json={"buyer": "made_up_picks"}, headers=h
+    )
+    assert r.status_code == 409 and "Name every product" in r.get_json()["error"]
+    assert tabs(client, shop) == {"made_up_picks": "review"}
+    with app.app_context():
+        assert db.session.scalar(select(func.count()).select_from(PackOverride)) == 0
+    # Nothing of theirs is on the pack printout.
+    r = client.get(f"/api/orders/shows/{shop['show']}/order-slips?only=pack").get_json()
+    assert r["slips"] == []

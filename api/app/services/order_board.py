@@ -146,9 +146,16 @@ def tab_of(b: Buyer) -> str | None:
 
 
 def may_override(b: Buyer) -> bool:
-    """Whether "Mark ready to pack" is offered: the buyer waits in Need review and something
-    of theirs would go in a box."""
-    return tab_of(b) == REVIEW and b.ships and not b.doubt
+    """Whether "Mark ready to pack" is offered: the buyer waits in Need review, something of
+    theirs would go in a box, and their order is not open (Javier's call, 2026-12-04: ready
+    orders only). An open order (a win still waiting for its product) cannot start picking, so
+    the app would not know its other units are in a box: a cancel would put one back in stock
+    while it sits there, with no "take it out" note (money-safety review, 2026-12-04)."""
+    return tab_of(b) == REVIEW and b.ships and not b.doubt and not _open(b)
+
+
+def _open(b: Buyer) -> bool:
+    return b.order_status is OrderStatus.open
 
 
 def key(name: str | None) -> str:
@@ -355,6 +362,11 @@ def mark_ready(show: Show, username: str, *, user) -> bool:
         raise BoardError("That buyer has nothing in this show.", 404)
     if b.overridden and b.ships:
         return False
+    if _open(b) and tab_of(b) == REVIEW:
+        raise BoardError(
+            "Name every product in this order first: an order still waiting for a product "
+            "can't be marked ready to pack."
+        )
     if not may_override(b):
         raise BoardError(
             "Only a buyer waiting in Need review, with something to pack, can be marked."

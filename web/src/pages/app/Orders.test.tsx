@@ -114,7 +114,7 @@ const products: Product[] = [
 
 /** The server's tab rule (`order_board.tab_of`) for these fixtures: anything open, cancelled or
  *  with a question that holds the box waits in Need review. */
-const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice']
+const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice', 'possible_duplicate', 'no_payment_record']
 const tabOf = (o: Order): BoardTab =>
   o.status === 'shipped' ? 'shipped' : o.status === 'open' || o.status === 'cancelled' || (o.sales ?? []).some((s) => s.review && HOLDS.includes(s.review.reason)) ? 'review' : 'pack'
 const buyerOf = (o: Order, over: Partial<BoardBuyer> = {}): BoardBuyer => ({
@@ -128,7 +128,8 @@ const buyerOf = (o: Order, over: Partial<BoardBuyer> = {}): BoardBuyer => ({
   hideable: o.status === 'cancelled',
   parcel: null,
   readyMarked: false,
-  mayMarkReady: tabOf(o) === 'review' && o.status !== 'cancelled',
+  // As the server rules (`order_board.may_override`): never an open order, never a cancelled one.
+  mayMarkReady: tabOf(o) === 'review' && o.status !== 'cancelled' && o.status !== 'open',
   tier: null,
   shows: 2,
   ...over,
@@ -608,8 +609,17 @@ test('new and returning buyers share the list; each carries a small badge', asyn
   expect(screen.getByTestId('order-made_up_first')).toHaveTextContent('new')
 })
 
+test('an open order offers no "Mark ready to pack": its products are named first', async () => {
+  mount(undefined, '/app/orders?view=review', [orders[0]!], []) // moonlove3: open, a product to name
+  const moon = await screen.findByTestId('order-moonlove3')
+  fireEvent.click(within(moon).getByRole('button', { name: 'More for moonlove3' }))
+  expect(screen.queryByRole('menuitem', { name: 'Mark ready to pack' })).toBeNull()
+})
+
 test('a manager marks a box ready to pack from Need review, and can take it back', async () => {
-  const posts = mount(undefined, '/app/orders?view=review', [orders[0]!], [])
+  // Paid, held by a question a manager may pack past (made-up buyer).
+  const held = order({ id: 1, buyer: 'moonlove3', status: 'paid', verified: true, sales: [sale({ buyer: 'moonlove3', orderId: 1, sku: RED, status: 'paid', review: { id: 11, reason: 'no_payment_record' } })] })
+  const posts = mount(undefined, '/app/orders?view=review', [held], [])
   const moon = await screen.findByTestId('order-moonlove3')
   fireEvent.click(within(moon).getByRole('button', { name: 'More for moonlove3' }))
   fireEvent.click(screen.getByRole('menuitem', { name: 'Mark ready to pack' }))
