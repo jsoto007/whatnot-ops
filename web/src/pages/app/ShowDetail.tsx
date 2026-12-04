@@ -8,6 +8,7 @@ import { LiveGaps } from '../../components/LiveGaps'
 import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleMode, type SaleStatus, type Shelf, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
 import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
+import { ProductPicker } from '../../components/ProductPicker'
 import { useDebounced } from '../../lib/useDebounced'
 import { Kpis, Tally, TopLists } from './Dashboard'
 import { Reconcile } from './Reconcile'
@@ -195,7 +196,7 @@ export function ShowDetail() {
           </button>
         ))}
       </div>
-      {tab === 'sales' && <SalesTab sales={list} loading={sales.isPending} />}
+      {tab === 'sales' && <SalesTab sales={list} loading={sales.isPending} showId={id} canReview={can('review.act')} />}
       {tab === 'walkaways' && <WalkawaysTab rows={walkaways} loading={dash.isPending} canReview={can('review.act')} showId={id} onTab={setTab} />}
       {tab === 'payments' && (
         <>
@@ -424,21 +425,41 @@ function NextSteps({ t, counts, walkaways, showId, canReconcile, canReview, onTa
 const FILTERS: { key: string; label: string; match: (s: Sale) => boolean }[] = [
   { key: 'all', label: 'All', match: () => true },
   { key: 'paid', label: 'Paid', match: (s) => s.status === 'paid' || s.status === 'fulfilled' },
-  { key: 'flagged', label: 'Needs a decision', match: (s) => s.flagged || s.status === 'detected' },
+  // A win settled with no product (not one of ours, or it already left) is decided.
+  { key: 'flagged', label: 'Needs a decision', match: (s) => (s.flagged || s.status === 'detected') && !s.notOurs },
   // A decline whose win was paid on a retry is history, not a declined or lost win.
   { key: 'declined', label: 'Payment declined', match: (s) => s.status === 'payment_failed' && !s.paidOnRetry },
   { key: 'lost', label: 'Cancelled / declined', match: (s) => s.status === 'cancelled' || (s.status === 'payment_failed' && !s.paidOnRetry) },
 ]
 
 /**
+ * Whether a person can name this sale's product right here, beside its chat: a win still
+ * waiting for its product whose open question in Review is "which product is it?".
+ * `canReview`: the person may settle Review questions (`review.act`).
+ */
+function canName(s: Sale, canReview: boolean): boolean {
+  return canReview && s.status === 'detected' && s.review?.reason === 'unmatched_item'
+}
+
+/**
  * Sales grouped by buyer, the way the team's sheet reads, with the line number so a row can
  * be found in chat. Each sale can open what its winner said around the win, to hold a
- * "can I get the blue one instead" against the item and price recorded.
+ * "can I get the blue one instead" against the item and price recorded. A win still waiting
+ * for its product is named from here, with that chat in the same dialog.
  */
-function SalesTab({ sales, loading }: { sales: Sale[]; loading: boolean }) {
+function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loading: boolean; showId: string; canReview: boolean }) {
+  const qc = useQueryClient()
   const [filter, setFilter] = useState('all')
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<Set<number>>(() => new Set())
+  const [picking, setPicking] = useState<Sale | null>(null)
+  const [toast, setToast] = useState('')
+  /** The dialog stays up until the list has refetched, so no button can act on a lot just settled. */
+  const named = async (msg: string) => {
+    await invalidateSales(qc)
+    setPicking(null)
+    setToast(msg)
+  }
   const toggle = (id: number) =>
     setOpen((cur) => {
       const next = new Set(cur)
@@ -465,6 +486,11 @@ function SalesTab({ sales, loading }: { sales: Sale[]; loading: boolean }) {
     )
   return (
     <>
+      {toast && (
+        <div className="card small" role="status" data-testid="product-named">
+          {toast}
+        </div>
+      )}
       <div className="toolbar">
         <div className="chips filter" role="group" aria-label="Filter sales">
           {FILTERS.map((x) => {
@@ -508,7 +534,18 @@ function SalesTab({ sales, loading }: { sales: Sale[]; loading: boolean }) {
                 <td className="num">{money((s.priceCents ?? 0) * s.quantity)}</td>
                 <td className="muted">{lotLabel(s.auctionType)}</td>
                 <td>
-                  <span className={`status ${s.paidOnRetry ? 'retried' : s.status}`}>{saleLabel(s)}</span>
+                  {canName(s, canReview) ? (
+                    <button type="button" className={`status ${s.status} status-btn`} onClick={() => setPicking(s)} data-testid={`name-product-${s.id}`} title="Choose the product, with what the winner said beside it">
+                      {saleLabel(s)} · choose product
+                    </button>
+                  ) : canReview && s.status === 'detected' && s.review && !s.notOurs ? (
+                    // Another kind of question (a declined card, a lot won twice): settled in Review.
+                    <Link to={`/app/review/${showId}`} className={`status ${s.status} status-btn`} data-testid={`open-review-${s.id}`} title="Open this show's Review">
+                      {saleLabel(s)}
+                    </Link>
+                  ) : (
+                    <span className={`status ${s.paidOnRetry ? 'retried' : s.status}`}>{saleLabel(s)}</span>
+                  )}
                   {s.statusReason && <div className="muted small">{s.statusReason}</div>}
                 </td>
                 <td>
@@ -524,7 +561,7 @@ function SalesTab({ sales, loading }: { sales: Sale[]; loading: boolean }) {
               {open.has(s.id) && s.chat && (
                 <tr className="sale-chat-row">
                   <td colSpan={10}>
-                    <SaleChat sale={s} lines={s.chat} />
+                    <SaleChat sale={s} lines={s.chat} onName={canName(s, canReview) ? () => setPicking(s) : undefined} />
                   </td>
                 </tr>
               )}
@@ -533,31 +570,67 @@ function SalesTab({ sales, loading }: { sales: Sale[]; loading: boolean }) {
           )}
         </tbody>
       </table>
+      {picking?.review && (
+        <ProductPicker
+          // One win at a time: here the person is reading this winner's own chat, so the
+          // "also use it for the other lots" box is not offered (Orders and Review offer it).
+          target={{ sale: picking, buyer: picking.buyer, showDate: picking.showDate, reviewId: picking.review.id, similar: [] }}
+          context={<WinnerSaid sale={picking} />}
+          onClose={() => setPicking(null)}
+          onDone={named}
+        />
+      )}
     </>
   )
 }
 
 const ROLE_LABEL: Record<SaleChatLine['role'], string> = { buyer: 'winner', host: 'host', platform: 'platform', other: 'mentions' }
 
+function ChatLines({ lines }: { lines: SaleChatLine[] }) {
+  return (
+    <div className="chat small">
+      {lines.map((c) => (
+        <div className={'chat-line' + (c.role === 'buyer' ? ' hit' : '')} key={`${c.capturedAt}-${c.seq}`}>
+          <span className="t">{fmtShopTime(c.capturedAt)}</span>
+          <span className="u">
+            {c.username || 'platform'} <span className="muted small">· {ROLE_LABEL[c.role]}</span>
+          </span>
+          <span>{c.body}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The winner's lines next to what was recorded: the person decides if the item or price should change. */
-function SaleChat({ sale, lines }: { sale: Sale; lines: SaleChatLine[] }) {
+function SaleChat({ sale, lines, onName }: { sale: Sale; lines: SaleChatLine[]; onName?: () => void }) {
   return (
     <div className="sale-chat" data-testid={`sale-chat-${sale.id}`}>
       <p className="muted small">
         Recorded: <b>{sale.sku ? `${sale.sku.productName} ${sale.sku.name}`.trim() : sale.item || 'no item named'}</b> at <b>{money(sale.priceCents)}</b>
-        {sale.wonAt ? ` · won ${fmtShopTime(sale.wonAt)}` : ''}. Chat is shown as typed; nothing here changes the sale.
+        {sale.wonAt ? ` · won ${fmtShopTime(sale.wonAt)}` : ''}. Chat is shown as typed.
+        {onName && (
+          <>
+            {' '}
+            <button type="button" className="btn small primary" onClick={onName} data-testid={`name-from-chat-${sale.id}`}>
+              Choose the product
+            </button>
+          </>
+        )}
       </p>
-      <div className="chat small">
-        {lines.map((c) => (
-          <div className={'chat-line' + (c.role === 'buyer' ? ' hit' : '')} key={`${c.capturedAt}-${c.seq}`}>
-            <span className="t">{fmtShopTime(c.capturedAt)}</span>
-            <span className="u">
-              {c.username || 'platform'} <span className="muted small">· {ROLE_LABEL[c.role]}</span>
-            </span>
-            <span>{c.body}</span>
-          </div>
-        ))}
-      </div>
+      <ChatLines lines={lines} />
+    </div>
+  )
+}
+
+/** Inside the product dialog: what the winner said around the win, to choose from. */
+function WinnerSaid({ sale }: { sale: Sale }) {
+  return (
+    <div className="sale-chat picker-chat" data-testid={`picker-chat-${sale.id}`}>
+      <p className="muted small">
+        Chat around <b>{sale.buyer}</b>’s win{sale.wonAt ? ` (${fmtShopTime(sale.wonAt)})` : ''}, as typed:
+      </p>
+      {sale.chat?.length ? <ChatLines lines={sale.chat} /> : <p className="muted small">No chat from around this win was recorded.</p>}
     </div>
   )
 }

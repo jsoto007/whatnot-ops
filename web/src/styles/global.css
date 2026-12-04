@@ -273,6 +273,9 @@ code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background
 .status.cancelled, .status.payment_failed { background: var(--tint-red); color: var(--tint-red-ink); }
 .status.detected, .status.open { background: var(--tint-amber); color: var(--tint-amber-ink); }
 .status.packed { background: var(--tint-violet); color: var(--tint-violet-ink); }
+/* A status a person can act on from the show's sales (choose the product, open Review). */
+.status-btn { border: 0; font-family: inherit; line-height: inherit; cursor: pointer; text-decoration: none; }
+.status-btn:hover { text-decoration: underline; }
 .badge { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: var(--pill); font-size: 12px; font-weight: 600; }
 .badge.warn { background: var(--tint-amber); color: var(--tint-amber-ink); }
 .badge.live { background: var(--tint-red); color: var(--tint-red-ink); }
@@ -334,6 +337,11 @@ tr.short td { background: rgba(255, 59, 48, 0.06); }
 .sale-chat p { margin: 0 0 var(--space-2); }
 .sale-chat-row > td { padding-top: 0; }
 @media (max-width: 900px) { .sale-chat .chat.small .chat-line { grid-template-columns: 56px minmax(0, 1fr); } }
+/* The winner's chat inside the product dialog: stacked as on a phone at every width (the dialog
+   is narrow), and in view without pushing the picker off screen. */
+.picker-chat .chat.small { max-height: 32vh; overflow-y: auto; }
+.picker-chat .chat.small .chat-line { grid-template-columns: 64px minmax(0, 1fr); }
+.picker-chat .chat-line .u, .picker-chat .chat-line .u + span { grid-column: 2; }
 .review .chat.small .chat-line { grid-template-columns: 50px 120px 1fr; font-size: 14px; }
 /* Review: the queue is split by show; each row opens that show's decisions. */
 .review-shows .attention { padding: 0; }

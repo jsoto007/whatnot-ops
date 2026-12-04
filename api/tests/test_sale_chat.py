@@ -180,6 +180,40 @@ def test_the_show_sales_api_sends_win_time_and_chat(app, client, world):
     ]
 
 
+def test_the_show_sales_say_which_win_waits_for_its_product(app, client, world):
+    """The show page names a product next to the chat: each sale carries its open question,
+    and naming it goes through Review's own resolve (stock and audit as there)."""
+    say_at(
+        app,
+        world["show"],
+        [
+            (0, "", win("bob"), "player"),
+            (1, "", win("ann", item="Mystery lot #7"), "player"),
+            (2, "ann", "the red one please"),
+        ],
+    )
+    run(app, world["show"])
+    _owner_client(app, client, world)
+    url = f"/api/shows/{world['show']}/sales"
+    by_buyer = {s["buyer"]: s for s in client.get(url).get_json()["sales"]}
+    bob, ann = by_buyer["bob"], by_buyer["ann"]
+    assert bob["sku"] and bob["review"] is None
+    assert ann["status"] == "detected" and ann["sku"] is None
+    assert ann["review"]["reason"] == "unmatched_item"
+    assert ann["toPick"] is False and ann["notOurs"] is False
+    assert [c["body"] for c in ann["chat"]] == ["the red one please"]
+
+    r = client.post(
+        f"/api/review/{ann['review']['id']}/resolve",
+        json={"action": "assign_sku", "skuId": world["red"], "remember": False},
+        headers={"X-CSRF-Token": client.get("/api/auth/csrf").get_json()["token"]},
+    )
+    assert r.status_code == 200, r.get_json()
+    ann = {s["buyer"]: s for s in client.get(url).get_json()["sales"]}["ann"]
+    assert ann["sku"]["id"] == world["red"] and ann["review"] is None
+    assert ann["status"] != "detected"
+
+
 def test_the_workbook_has_won_at_in_central_time_and_the_buyer_chat(app, world):
     say_at(
         app,

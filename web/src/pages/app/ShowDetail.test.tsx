@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { AuthContext, type AuthState } from '../../auth/context'
-import type { ChatMessage, Sale, SaleMode, Show } from '../../lib/api'
+import type { ChatMessage, Product, Sale, SaleMode, Show } from '../../lib/api'
 import { CHAT_SEARCH_MS, ShowDetail } from './ShowDetail'
 
 const auth: AuthState = {
@@ -435,4 +435,121 @@ test('a live show whose laptop went quiet says so on the show page', async () =>
   const card = await screen.findByTestId('live-gaps')
   expect(card).toHaveTextContent('No chat has come in from the laptop for 9 minutes.')
   expect(screen.queryByRole('link', { name: 'Open the show' })).toBeNull()
+})
+
+// ---------- naming a win's product from the show's sales, beside its chat ----------
+
+const reviewer = { ...auth, can: (p: string) => ['shows.view', 'review.act'].includes(p) }
+const glow: Product = {
+  id: 1,
+  name: 'Glow serum',
+  notes: null,
+  active: true,
+  skus: [{ id: 7, productId: 1, code: 'GLOW', name: '', priceCents: 100, weightOz: null, onHand: 9, reserved: 0, available: 9, short: 0, lowStockAt: 0, low: false, active: true, aliases: [] }],
+}
+// A win still waiting for its product (made-up buyer), with what the winner said after it.
+const waiting = (over: Partial<Sale> = {}): Sale =>
+  sale({
+    id: 5,
+    buyer: 'pat_pulls',
+    sku: null,
+    item: 'CHOOSE ANY PRODUCT #12',
+    status: 'detected',
+    review: { id: 77, reason: 'unmatched_item' },
+    toPick: true,
+    notOurs: false,
+    chat: [{ seq: 31, username: 'pat_pulls', body: 'A5 please', capturedAt: '2026-10-25T01:38:20Z', role: 'buyer', after: true, namesLot: false }],
+    ...over,
+  })
+
+function mountAs(who: AuthState, sales: Sale[], after: Sale[] = sales) {
+  const posts: { url: string; body: unknown }[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts.push({ url, body: JSON.parse(String(init.body)) })
+        return new Response(JSON.stringify({ alsoResolved: 0 }), { status: 200 })
+      }
+      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
+      if (url === '/api/products') return new Response(JSON.stringify({ products: [glow] }), { status: 200 })
+      if (url.endsWith('/sales')) return new Response(JSON.stringify({ sales: posts.length ? after : sales }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AuthContext.Provider value={who}>
+        <MemoryRouter initialEntries={['/app/shows/3']}>
+          <Routes>
+            <Route path="/app/shows/:id" element={<ShowDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  )
+  return posts
+}
+
+test("a win waiting for its product is named from the show page, with the winner's chat in the dialog", async () => {
+  const named = waiting({ sku: { id: 7, code: 'GLOW', name: '', productName: 'Glow serum' }, status: 'paid', review: null })
+  const posts = mountAs(reviewer, [waiting()], [named])
+  const button = await screen.findByTestId('name-product-5')
+  expect(button).toHaveTextContent('needs a decision · choose product')
+  fireEvent.click(button)
+
+  // The chat stays in view while choosing: the winner's own line is marked.
+  const said = await screen.findByTestId('picker-chat-5')
+  expect(said.querySelector('.chat-line.hit')).toHaveTextContent('A5 please')
+  // One win at a time here: no "also use it for the other lots".
+  expect(screen.queryByTestId('apply-similar')).toBeNull()
+
+  const box = screen.getByRole('combobox')
+  fireEvent.focus(box)
+  fireEvent.change(box, { target: { value: 'glow' } })
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+  fireEvent.click(screen.getByRole('option'))
+  fireEvent.click(screen.getByTestId('use-product'))
+
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]!.url).toBe('/api/review/77/resolve')
+  expect(posts[0]!.body).toMatchObject({ action: 'assign_sku', skuId: 7, applyToSimilar: false })
+  expect(await screen.findByTestId('product-named')).toHaveTextContent("Glow serum set for pat_pulls's")
+  expect(screen.queryByTestId('picker-chat-5')).toBeNull()
+  expect(screen.queryByTestId('name-product-5')).toBeNull()
+})
+
+test("the open chat of a waiting win offers to choose its product too", async () => {
+  mountAs(reviewer, [waiting()])
+  fireEvent.click(await screen.findByTestId('chat-toggle-5'))
+  expect(screen.getByTestId('sale-chat-5')).not.toHaveTextContent('nothing here changes the sale')
+  fireEvent.click(screen.getByTestId('name-from-chat-5'))
+  expect(await screen.findByTestId('picker-chat-5')).toBeInTheDocument()
+})
+
+test('only a win whose open question is which product it is gets the button', async () => {
+  mountAs(reviewer, [
+    // Settled with no product: not one of ours, its question ignored.
+    waiting({ id: 6, buyer: 'nora', review: null, notOurs: true }),
+    // The stream saw the card declined: a question for Review, not a product to choose.
+    waiting({ id: 8, buyer: 'omar', review: { id: 80, reason: 'decline_seen' } }),
+    // A sale with a product, paid.
+    sale({ id: 9, buyer: 'quin', status: 'paid' }),
+  ])
+  const nora = await screen.findByTestId('sale-6')
+  expect(nora).toHaveTextContent('Paid on Whatnot · not one of our products')
+  expect(screen.queryByTestId('name-product-6')).toBeNull()
+  expect(screen.queryByTestId('name-product-8')).toBeNull()
+  expect(screen.getByTestId('open-review-8')).toHaveAttribute('href', '/app/review/3')
+  expect(screen.queryByTestId('name-product-9')).toBeNull()
+  // A settled win is not counted as needing a decision.
+  expect(screen.getByRole('button', { name: /Needs a decision/ })).toHaveTextContent('1')
+})
+
+test('someone who cannot settle Review questions reads the status, with no button', async () => {
+  mountAs(auth, [waiting()])
+  expect(await screen.findByTestId('sale-5')).toHaveTextContent('needs a decision')
+  expect(screen.queryByTestId('name-product-5')).toBeNull()
+  fireEvent.click(screen.getByTestId('chat-toggle-5'))
+  expect(screen.queryByTestId('name-from-chat-5')).toBeNull()
 })

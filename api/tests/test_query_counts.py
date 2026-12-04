@@ -46,7 +46,7 @@ def grow(app, world, start, stop):
     lines = []
     for i in range(start, stop):
         title = "Red bundle" if i % 2 else f"Mystery lot {i} #{i}"
-        lines.append(("", f"buyer{i} won the auction for {title} for $25", "player"))
+        lines.append(("", f"buyer{i} won the auction for {title} for $25.00", "player"))
         lines.append((f"buyer{i}", "mine please"))
     world["say"](app, lines)
     run(app, world["show"])
@@ -88,6 +88,32 @@ def test_pages_do_not_cost_a_statement_per_row(app, world, client, sign_in, coun
     grow(app, world, 5, 40)
     many = measure(client, count_statements, url)
     assert many <= few + SLACK, f"{url}: {few} statements at 5 rows, {many} at 40"
+
+
+def test_show_sales_cost_the_same_with_wins_tied_to_orders(
+    app, world, client, sign_in, count_statements
+):
+    """The show's sales also say each win's open question, whether it waits for its product
+    and its Whatnot listing: wins made from Whatnot's orders take those lookups, still a fixed
+    number of statements whatever their count."""
+    sign_in(world["org"])
+    url = f"/api/shows/{world['show']}/sales"
+
+    def tie_unnamed_to_orders():
+        with app.app_context():
+            for s in db.session.scalars(
+                select(Sale).where(Sale.sku_id.is_(None), Sale.external_order_id.is_(None))
+            ):
+                s.external_order_id = f"WO-{s.id}"
+            db.session.commit()
+
+    grow(app, world, 0, 5)
+    tie_unnamed_to_orders()
+    few = measure(client, count_statements, url)
+    grow(app, world, 5, 40)
+    tie_unnamed_to_orders()
+    many = measure(client, count_statements, url)
+    assert many <= few + SLACK, f"{few} statements at 5 rows, {many} at 40"
 
 
 def test_overview_costs_the_same_for_many_shows(app, world, client, sign_in, count_statements):
