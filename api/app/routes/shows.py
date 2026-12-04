@@ -250,6 +250,9 @@ def parse_now(show_id: int):
         details=vars(stats),
     )
     db.session.commit()
+    # After the parse and its audit line are saved: inline jobs (dev, e2e) run the apply at once.
+    pipeline.ask_orders(show.id, stats)
+    db.session.commit()
     return jsonify(_stats(show))
 
 

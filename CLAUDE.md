@@ -242,6 +242,17 @@ commands.
   is answered; a buyer whose sale gave way and whose own paid order turns up later has
   the win recorded again; a payment for another listing id is never a declined card's
   retry. "Buy it now" orders are left alone.
+- **"Is this a separate sale?" is answered by Whatnot's orders** (Javier's call,
+  2026-12-04: staff are not asked what a record already says). A win line the parser held
+  back as `possible_duplicate` (a second laptop, the host typing it, a re-captured line)
+  closes itself at an apply once every paid order of its buyer that could be that win
+  (`pipeline.same_win`) has its sale here (`whatnot/orders._answer_duplicates`). Only the
+  questions about a LINE: one about a sale ("cancel it if it is the same win") stays a
+  person's. Only where Whatnot decides (`decides`) and no order of the show may hide its
+  buyer (`_may_hide`); a question whose row a person holds is skipped (SKIP LOCKED). It
+  moves no stock: a real second win is recorded by its own order. A parse that holds a line
+  back queues the show's apply (`pipeline.ask_orders`), so it is not left waiting for the
+  next order.
 - **A sale's products are rows** (`services/sale_items.py`, table `sale_items`). A sale
   can hold several products ("two for one") and any of them can be changed any number of
   times. Stock is held row by row: the sale's FIRST row keeps the sale's own keys in the

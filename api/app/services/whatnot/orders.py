@@ -891,6 +891,10 @@ def apply(show: Show, *, user=None) -> dict:
     if not whole:
         summary.pop("uncovered", None)
     _flag_left_out(primary, info, show_ids)
+    if decides(primary) and not _may_hide(info):
+        answered = _answer_duplicates(plan, show_ids)
+        if answered:
+            summary["duplicates_answered"] = answered
     return {"summary": summary, "created": created, "info": info, "plan": plan}
 
 
@@ -1273,6 +1277,117 @@ def _flag_left_out(
         source="reconcile",
         dedupe=False,  # one per show, checked above
     )
+
+
+# "Is this a separate sale?" (pipeline.process_show): a win line held back because it reads
+# like a win already recorded (a second laptop, the host typing "sold to…", a re-captured
+# line).
+DUPLICATE = "possible_duplicate"
+ANSWERED_BY_ORDERS = "Whatnot's orders: this win is already recorded"
+
+
+def _answer_duplicates(plan: Plan, show_ids: list[int]) -> int:
+    """Close the "is this a separate sale?" questions Whatnot's orders have answered, and say
+    how many (Javier's call, 2026-12-04: staff are not asked what a record already says).
+
+    Only the questions about a LINE (no sale of their own): their only answer is "record
+    this line as a sale too", and once every paid order of the buyer that could be this win
+    has its sale here, recording the line would sell one win twice. Closing one moves no
+    stock and changes no sale. A real second win loses nothing by it either: its own order
+    records it when it is applied, like any order no sale matches. The question about a SALE
+    that may be a copy ("cancel it if it is the same win") is left to a person.
+
+    Called only where Whatnot decides (`decides`) and no order of the show may be hiding a
+    buyer (`_may_hide`). A question a person is answering at this moment (its row locked) is
+    skipped, never waited for; the next apply looks again. Constant statements per run."""
+    items = db.session.scalars(
+        select(ReviewItem)
+        .where(
+            ReviewItem.show_id.in_(show_ids),
+            ReviewItem.reason == DUPLICATE,
+            ReviewItem.status == ReviewStatus.open,
+            ReviewItem.sale_id.is_(None),
+            ReviewItem.event_id.is_not(None),
+        )
+        .order_by(ReviewItem.id)
+        .with_for_update(skip_locked=True)
+    ).all()
+    if not items:
+        return 0
+    lines = {
+        ev.id: ev
+        for ev in db.session.scalars(
+            select(ParsedEvent)
+            .where(ParsedEvent.id.in_({i.event_id for i in items}))
+            .options(selectinload(ParsedEvent.message))
+        )
+    }
+    # A line that became a sale after all (a person recorded it) is not this rule's to close.
+    made = set(db.session.scalars(select(Sale.event_id).where(Sale.event_id.in_(list(lines)))))
+    sales = reconcile.load_sales(r.sale_id for r in plan.rows)
+
+    def recorded(row: Row) -> bool:
+        """The order item has its sale here: tied by the order's id, not sent to Review, and
+        standing. A pending order on a sale closed here stays "unchanged" in the plan
+        (reconcile leaves a pending row's sale as it is): that sale records nothing."""
+        sale = sales.get(row.sale_id) if row.sale_id else None
+        return (
+            row.action != "unmatched"
+            and sale is not None
+            and sale.external_order_id == row.external_id
+            and sale.status in STANDING
+        )
+
+    by_buyer: dict[str, list[Row]] = {}
+    for row in plan.rows:
+        by_buyer.setdefault(row.buyer.lower(), []).append(row)
+    now = datetime.now(UTC)
+    answered = 0
+    for item in items:
+        ev = lines.get(item.event_id)
+        if ev is None or ev.id in made or not ev.buyer_username:
+            continue
+        same = _orders_for(ev, by_buyer.get(ev.buyer_username.lower(), []))
+        if not same or not all(recorded(row) for row in same):
+            continue
+        item.status = ReviewStatus.resolved
+        # Which orders answered it, and their sales: why it closed stays on the item.
+        item.resolution = {
+            "by": ANSWERED_BY_ORDERS,
+            "orders": sorted({row.external_id for row in same if row.external_id}),
+            "sales": sorted({row.sale_id for row in same}),
+        }
+        item.resolved_at = now
+        answered += 1
+    return answered
+
+
+def _orders_for(line: ParsedEvent, rows: list[Row]) -> list[Row]:
+    """Whatnot's order items that could be this held-back win line's win: paid or pending
+    (Whatnot made the order; a pending one's payment is only unsettled; a failed or void
+    attempt is no win), and the same win by `pipeline.same_win` with the order's discount.
+    `rows` are the buyer's order items in the show. The order's time is when the lot was
+    won: a declined card's first attempt when it was retried.
+
+    The question is settled when there is at least one and EVERY one has its sale here: one
+    left unrecorded (sent to a person, or not applied yet) may be exactly the win this line
+    is the only trace of."""
+    won = pipeline._won_at(line)
+    return [
+        row
+        for row in rows
+        if row.status in ("paid", "pending")
+        and pipeline.same_win(
+            row.item,
+            row.price_cents,
+            row.first_ordered_at or row.ordered_at,
+            line.item_text,
+            line.price_cents,
+            won,
+            discount_a=_unit_off(row),
+        )
+        is not None
+    ]
 
 
 # How long an apply whose shows kept changing (or whose made show was merged away) waits
