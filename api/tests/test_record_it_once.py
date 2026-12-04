@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, text
 
 from app.db import db
-from app.models import ReviewItem, ReviewStatus, Sale, Show, WhatnotShow
+from app.models import AuditLog, ReviewItem, ReviewStatus, Sale, Show, WhatnotShow
 from app.services import pipeline, supervisor
 from app.services.whatnot import orders as whatnot_orders
 from tests import test_whatnot_orders as wo
@@ -307,3 +307,30 @@ def test_while_the_show_is_being_read_record_it_asks_to_try_again(app, shop):
     assert sale_rows(app)[0][4] == o["id"]
     assert record_it(app, shop, item)[0] == 409  # now the order says: already recorded
     assert len(sale_rows(app)) == 1
+
+
+def test_a_person_applying_the_ais_record_suggestion_is_told_why_and_nothing_is_logged(
+    app, client, shop
+):
+    """The AI suggested "this is a sale"; a person presses Apply on it. A refusal reaches the
+    person (it used to be swallowed: a 200, the item still open, and an activity line for a
+    decision nobody made). The AI's own auto-apply still leaves the item quietly open."""
+    _, item = two_laptops_one_win(app, shop)
+    sale_id = recorded_by_its_order(app, shop)
+    with app.app_context():
+        row = db.session.get(ReviewItem, item)
+        row.proposal = {"action": "classify_sale", "confidence": 0.9, "summary": "a sale"}
+        row.source = "ai"
+        db.session.commit()
+    h = signed_in(app, client, shop["org"])
+    r = client.post(f"/api/review/{item}/resolve", json={"action": "apply_proposal"}, headers=h)
+    assert r.status_code == 409 and f"sale #{sale_id}" in r.get_json()["error"]
+    assert len(sale_rows(app)) == 1 and is_open(app, item)
+    with app.app_context():
+        row = db.session.get(ReviewItem, item)
+        assert (row.resolved_at, row.resolved_by_id) == (None, None)
+        assert not db.session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_type == "review", AuditLog.target_id == str(item)
+            )
+        ).all()
