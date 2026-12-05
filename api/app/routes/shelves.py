@@ -28,11 +28,11 @@ def _version(body: dict):
 @bp.get("")
 @require("shows.view")
 def get_shop():
-    """The layout, and what the shows on now hold fixed (`live_locks`): a spot a winner typed
-    keeps its product until that show is over."""
+    """The layout, and the spots winners typed in the shows on now (`live_picks`), so the page
+    can say which picks a save re-points before it saves."""
     org_id = g.u.organization_id
     return jsonify(
-        {"layout": shelf_layouts.shop_layout(org_id), **shelf_layouts.live_locks(org_id)}
+        {"layout": shelf_layouts.shop_layout(org_id), **shelf_layouts.live_picks(org_id)}
     )
 
 

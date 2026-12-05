@@ -17,10 +17,13 @@ show_shelves stays what picks read (`shelves.spots`, `said`, the pick worker): e
 puts a show's spots that hold a product there too, in the same transaction, so the rules that turn
 a typed "B4" into a pick are unchanged.
 
-Once a show has a win its spots are fixed (`locked_changes`): a pick a winner typed must keep
-naming the product it named when it was typed. A save of the shop's that would break that for a
-show on air is refused as a whole, in words that name the show and the spot; once that show is
-over, the same change goes through.
+The shop's layout always saves, wins or not (Javier's call, 2026-12-04: "shelves can be created
+or edited by an admin regardless of what people win"). A show on now takes every save, and its
+winners' picks are read against the layout it has when they are read, after the show. So the
+Shelves page asks first (`live_picks`: the spots winners typed in the shows on now) before a save
+changes what such a spot holds; the server refuses nothing for it. One thing a save never does to
+a show on now: empty a spot a winner typed only because its product went out of use (`_for_shows`
+keeps it there, so the pick still names what the winner saw).
 
 Every save is all or nothing and carries the version it was made from: a save from an older
 reading is refused (409), never lost.
@@ -52,10 +55,6 @@ STALE = "Someone else changed these shelves since you opened them. Reload them a
 
 
 class Stale(ShelfError):
-    status = 409
-
-
-class Locked(ShelfError):
     status = 409
 
 
@@ -275,8 +274,8 @@ def show_layout(show: Show) -> dict:
 
 
 def has_wins(show: Show) -> bool:
-    """Whether any recording of the show has a win (in any state): from then on its spots are
-    fixed."""
+    """Whether any recording of the show has a win (in any state): from then on its winners may
+    have typed spots that a save would re-point."""
     ids = sale_chat.recordings_of(show)
     return db.session.scalar(select(Sale.id).where(Sale.show_id.in_(ids)).limit(1)) is not None
 
@@ -305,9 +304,8 @@ def _typed(ids: list[int]) -> set[str] | None:
 
 
 def typed_spots(show: Show) -> list[str] | None:
-    """For the editor's locks, on a show with wins: the spots a winner typed after their win, in
-    shelf order. None when that cannot be told (a laptop's clock), and then every spot with a
-    product keeps it."""
+    """On a show with wins: the spots a winner typed after their win, in shelf order, which a
+    save would re-point. None when that cannot be told (a laptop's clock)."""
     typed = _typed(sale_chat.recordings_of(show))
     if typed is None:
         return None
@@ -317,24 +315,6 @@ def typed_spots(show: Show) -> list[str] | None:
 def _in_order(code: str) -> tuple[str, int]:
     """Shelf order: A2 before A10."""
     return code[0], int(code[1:]) if code[1:].isdigit() else 0
-
-
-def _codes(units: list[Unit]) -> dict[str, tuple[int, int | None]]:
-    """code ("A7") → (its shelf, its product or None)."""
-    return {f"{u.letter}{s.number}": (s.shelf, s.sku_id) for u in units for s in u.spots}
-
-
-def locked_changes(
-    old: dict[str, tuple[int, int | None]],
-    new: dict[str, tuple[int, int | None]],
-    typed: set[str] | None,
-) -> str | None:
-    """Why a show that has wins cannot take the `new` layout, in words; None when it can.
-
-    `old` and `new` map each code ("A7") to (its shelf, its product or None); `typed` is every
-    spot a winner typed after their win, or None when that cannot be told (a laptop's clock)."""
-    # TODO(human)
-    raise NotImplementedError
 
 
 # ---------- the shows that use the shop's layout ----------
@@ -388,35 +368,64 @@ def _called(show: Show) -> str:
     return f"{day} · {title}" if title else f"The show of {day}"
 
 
-def _for_shows(units: list[Unit], skus: dict[int, Sku]) -> list[Unit]:
+def _for_shows(
+    units: list[Unit], skus: dict[int, Sku], keep: frozenset[str] = frozenset()
+) -> list[Unit]:
     """The shop's units as a show takes them: a product no longer in use comes as an empty spot
-    (a show is never handed one), each spot keeps its count."""
+    (a show is never handed one), each spot keeps its count. Except on a spot in `keep`
+    (`_kept`): there it stays, so a winner's pick still names what they saw."""
     in_use = {k for k, sku in skus.items() if sku.active}
     return [
-        Unit(u.letter, tuple(s if s.sku_id in in_use else Spot(s.number, s.shelf) for s in u.spots))
+        Unit(
+            u.letter,
+            tuple(
+                s
+                if s.sku_id in in_use or f"{u.letter}{s.number}" in keep
+                else Spot(s.number, s.shelf)
+                for s in u.spots
+            ),
+        )
         for u in units
     ]
 
 
+def _products_at(units: list[Unit]) -> dict[str, int | None]:
+    """code ("A7") → its product or None."""
+    return {f"{u.letter}{s.number}": s.sku_id for u in units for s in u.spots}
+
+
+def _kept(show: Show, units: list[Unit]) -> frozenset[str]:
+    """The spots of a show on now where a product gone out of use stays (Javier's call,
+    2026-12-04): a spot a winner of the show typed after their win (every spot, when who typed
+    what cannot be told) whose product in the show's own copy is the one the shop's layout still
+    has there. Only what the show already holds, so the product check never refuses the save."""
+    if not has_wins(show):
+        return frozenset()
+    typed = _typed(sale_chat.recordings_of(show))
+    held = _products_at(_show_state(show)[0])
+    return frozenset(
+        code
+        for code, sku_id in _products_at(units).items()
+        if sku_id is not None and held.get(code) == sku_id and (typed is None or code in typed)
+    )
+
+
 def _reach(org_id: int, units: list[Unit], user_id: int | None) -> None:
-    """Every show on now takes the shop's layout as just saved, in the same transaction. A show
-    with wins is held to `locked_changes` like any save of it: a change it refuses refuses the
-    whole save, in words that name the show."""
+    """Every show on now takes the shop's layout as just saved, in the same transaction, wins or
+    not: the Shelves page has already said which winners' picks the save re-points
+    (`live_picks`). A spot a winner of the show typed keeps a product gone out of use (`_kept`)."""
     shows = following(org_id)
     if not shows:
         return
-    copy_ = _for_shows(units, _skus(s.sku_id for u in units for s in u.spots if s.sku_id))
+    skus = _skus(s.sku_id for u in units for s in u.spots if s.sku_id)
     for show in shows:
-        try:
-            save_show(show, copy_, version=None, user_id=user_id)
-        except Locked as e:
-            raise Locked(f"{_called(show)} is on now and has wins. {e}") from None
+        save_show(show, _for_shows(units, skus, _kept(show, units)), version=None, user_id=user_id)
 
 
-def live_locks(org_id: int) -> dict:
-    """For the Shelves page: the shows on now that have wins (`liveWithWins`, by name), and the
-    spots their winners typed after their win (`typedSpots`, shelf order; None when a laptop's
-    clock cannot tell, and then every spot with a product keeps it)."""
+def live_picks(org_id: int) -> dict:
+    """For the Shelves page, to ask before a save re-points a winner's pick: the shows on now
+    that have wins (`liveWithWins`, by name), and the spots their winners typed after their win
+    (`typedSpots`, shelf order; None when a laptop's clock cannot tell who typed what)."""
     names: list[str] = []
     typed: set[str] | None = set()
     for show in following(org_id):
@@ -550,8 +559,8 @@ def save_shop(org_id: int, units: list[Unit], *, version: int | None, user_id: i
 def save_show(show: Show, units: list[Unit], *, version: int | None, user_id: int | None):
     """Replace the show's layout, on every recording of it: the shop's save reaching a show on
     now (`_reach`), a merge or split carrying one, and tests laying a show out. Nobody lays out
-    one show apart from the shop. `version` is the one read (None: not held to one). Once the
-    show has a win, `locked_changes` decides. Returns the new layout."""
+    one show apart from the shop. `version` is the one read (None: not held to one). Wins never
+    refuse it (Javier's call, 2026-12-04). Returns the new layout."""
     _check_size(units)
     ids = sale_chat.recordings_of(show)
     # Two saves at once for one show: the second waits, then is held to the version it read.
@@ -564,10 +573,6 @@ def save_show(show: Show, units: list[Unit], *, version: int | None, user_id: in
     _check_products(
         show.organization_id, units, {s.sku_id for u in before for s in u.spots if s.sku_id}
     )
-    if has_wins(show):
-        words = locked_changes(_codes(before), _codes(units), _typed(ids))
-        if words:
-            raise Locked(words)
     _replace(_show_rows(show.organization_id, ids), units, current + 1, user_id)
     _mirror(ids, units)
     db.session.flush()

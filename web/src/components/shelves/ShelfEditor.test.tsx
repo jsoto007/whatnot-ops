@@ -94,49 +94,70 @@ test('a manager lays out a spot: searches a product, sees its stock, sets the co
   expect(state.puts).toEqual([{ version: 0, units: [{ letter: 'A', shelves: [[null, { skuId: 4, quantity: 2 }, null, null]] }] }])
 })
 
-test('while a show on now has wins, the board holds to the rule the server keeps', async () => {
+test('while a show on now has wins, every edit is allowed, and a save that changes a pick asks first', async () => {
   const state = mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: ['A1'] })
-  const note = await screen.findByTestId('spots-fixed')
-  expect(note).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now and has wins, so its spots are fixed.')
-  expect(note).toHaveTextContent('A spot a winner typed keeps its product until the show is over.')
-  // A1 was typed after a win and keeps its product; A3 was not.
-  expect(screen.getByRole('button', { name: 'A1: Holo slab Charizard, 4 on the spot, product fixed' })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'A3: Red bundle, 5 on the spot' })).toBeInTheDocument()
-  // New spots only at the end of the bottom shelf: a spot added on the top shelf would renumber A3.
-  expect(screen.getByRole('button', { name: 'Add a spot to shelf 1 of unit A' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Add a spot to shelf 2 of unit A' })).toBeEnabled()
+  const note = await screen.findByTestId('live-wins')
+  expect(note).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now and has wins.')
+  expect(note).toHaveTextContent("If a save changes a spot a winner typed, you'll see which picks it changes before it saves.")
+  // Nothing is held: products, spots, shelves and units all change.
+  expect(screen.getByRole('button', { name: 'A1: Holo slab Charizard, 4 on the spot' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Add a spot to shelf 1 of unit A' })).toBeEnabled()
   fireEvent.click(screen.getByRole('button', { name: 'More for unit A' }))
-  expect(screen.getByRole('menuitem', { name: 'Remove unit A' })).toBeDisabled()
-  expect(screen.getByRole('menuitem', { name: 'Remove the bottom shelf' })).toBeDisabled()
+  expect(screen.getByRole('menuitem', { name: 'Remove unit A' })).toBeEnabled()
+  expect(screen.getByRole('menuitem', { name: 'Remove the bottom shelf' })).toBeEnabled()
   fireEvent.click(screen.getByRole('button', { name: 'More for unit A' }))
 
+  // A count on the typed A1 and a product on an untyped spot: no pick changes, so it saves at once.
   fireEvent.click(screen.getByRole('button', { name: /^A1:/ }))
-  let panel = screen.getByTestId('spot-panel')
-  expect(panel).toHaveTextContent('A winner typed A1, so its product is fixed while the show is on. Its count can still change.')
-  expect(within(panel).queryByRole('searchbox')).toBeNull()
-  expect(within(panel).getByRole('button', { name: 'Empty this spot' })).toBeDisabled()
-  fireEvent.click(within(panel).getByRole('button', { name: 'One more' }))
-  // An untyped spot's product may change; an empty spot stays: numbers never shift.
+  fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'One more' }))
   fireEvent.click(screen.getByRole('button', { name: /^A3:/ }))
-  panel = screen.getByTestId('spot-panel')
-  expect(within(panel).getByRole('searchbox', { name: 'Product on this spot' })).toBeInTheDocument()
-  expect(within(panel).getByRole('button', { name: 'Empty this spot' })).toBeEnabled()
-  fireEvent.click(screen.getByRole('button', { name: /^A2:/ }))
-  expect(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Remove this spot' })).toBeDisabled()
-
+  fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Empty this spot' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
-  expect(state.puts).toEqual([{ version: 3, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 5 }, null], [{ skuId: 5, quantity: 5 }]] }] }])
+  expect(screen.queryByTestId('picks-moved')).toBeNull()
+  expect(state.puts).toHaveLength(1)
+
+  // Emptying the typed A1 changes that winner's pick: the page names it, and going back saves nothing.
+  fireEvent.click(screen.getByRole('button', { name: /^A1:/ }))
+  fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Empty this spot' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
+  let asked = await screen.findByTestId('picks-moved')
+  expect(screen.getByRole('dialog', { name: 'Change what winners picked?' })).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now.')
+  expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A1Holo slab Charizard → becomes empty'])
+  expect(asked).toHaveTextContent('A winner typed each of these after their win.')
+  fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+  expect(screen.queryByTestId('picks-moved')).toBeNull()
+  expect(state.puts).toHaveLength(1)
+  expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
+  // Asked again, saved anyway.
+  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
+  asked = await screen.findByTestId('picks-moved')
+  fireEvent.click(screen.getByRole('button', { name: 'Save anyway' }))
+  expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
+  expect(state.puts).toHaveLength(2)
+  expect(state.puts[1]).toEqual({ version: 4, units: [{ letter: 'A', shelves: [[null, null], [{ skuId: 5, quantity: 5 }]] }] })
 })
 
-test("when a laptop's clock cannot tell who typed what, every spot with a product keeps it", async () => {
+test("a spot taken away renumbers the spots after it, so a typed pick there is named as gone", async () => {
+  const state = mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: ['A3'] })
+  fireEvent.click(await screen.findByRole('button', { name: 'A2: empty, add a product' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remove this spot' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
+  const asked = await screen.findByTestId('picks-moved')
+  expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A3Red bundle → becomes no spot (it goes away)'])
+  fireEvent.click(screen.getByRole('button', { name: 'Save anyway' }))
+  expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
+  expect(state.puts).toEqual([{ version: 3, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 4 }], [{ skuId: 5, quantity: 5 }]] }] }])
+})
+
+test("when a laptop's clock cannot tell who typed what, every spot with a product that changes is named", async () => {
   mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: null })
-  expect(await screen.findByTestId('spots-fixed')).toHaveTextContent("A laptop's clock can't tell who typed what")
-  expect(screen.getByRole('button', { name: 'A3: Red bundle, 5 on the spot, product fixed' })).toBeInTheDocument()
-  // An empty spot may still get a product: a layout finished late.
-  expect(screen.getByRole('button', { name: 'A2: empty, add a product' })).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: /^A3:/ }))
-  expect(screen.getByTestId('spot-panel')).toHaveTextContent("A laptop's clock can't tell who typed what, so A3 keeps its product")
+  fireEvent.click(await screen.findByRole('button', { name: /^A3:/ }))
+  fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Empty this spot' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
+  const asked = await screen.findByTestId('picks-moved')
+  expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A3Red bundle → becomes empty'])
+  expect(asked).toHaveTextContent("A laptop's clock can't tell who typed what, so this lists every spot with a product that changes.")
 })
 
 test('someone saved in between: the change is refused and loading theirs drops it, only when asked', async () => {
@@ -157,19 +178,6 @@ test('someone saved in between: the change is refused and loading theirs drops i
   fireEvent.click(within(alert).getByRole('button', { name: 'Load the saved shelves (drops your changes)' }))
   expect(screen.getByTestId('shelf-version')).toHaveTextContent('SAVED · V2')
   expect(screen.queryByRole('alert')).toBeNull()
-})
-
-test("a change a show on now forbids is refused in words, and the edits stay to fix", async () => {
-  const words = 'Tue, Dec 9 · Tech Drop is on now and has wins. A1 keeps its product: a winner typed it after their win.'
-  mount({ version: 1 }, { put: () => new Response(JSON.stringify({ error: words }), { status: 409 }) })
-  fireEvent.click(await screen.findByRole('button', { name: /^A1:/ }))
-  fireEvent.click(screen.getByRole('button', { name: 'Empty this spot' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent(words)
-  expect(within(alert).queryByRole('button')).toBeNull()
-  expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
-  expect(screen.getByRole('button', { name: 'A1: empty, add a product' })).toBeInTheDocument()
 })
 
 test('a spot removed before any win renumbers the ones after it', async () => {

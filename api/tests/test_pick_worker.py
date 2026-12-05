@@ -506,7 +506,7 @@ def test_a_line_naming_two_lots_is_not_guessed(app, stage):
 
 
 def test_a_show_with_no_shelf_layout_says_so(app, stage):
-    # Cleared before the win: once a show has wins its spots stay (shelf_layouts.locked_changes).
+    # Cleared before the win, as a show would be laid out before it sells.
     with app.app_context():
         shelves.save(db.session.get(Show, stage["show"]), [])
         db.session.commit()

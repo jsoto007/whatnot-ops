@@ -294,12 +294,12 @@ def get_shelves(show_id: int):
         {
             "shelves": shelves.read(show),
             # The shelving units the show uses: the shop's, as it was when the show was last
-            # on (services/shelf_layouts.py); once the show has a win its spots are fixed.
-            # Read only: people lay out the shop's shelves (/api/shelves).
+            # on (services/shelf_layouts.py). Read only: people lay out the shop's shelves
+            # (/api/shelves).
             "layout": shelf_layouts.show_layout(show),
             "hasWins": wins,
-            # The spots a winner typed keep their product; null when the laptops' clocks cannot
-            # tell who typed what, and then every spot with a product keeps it.
+            # The spots a winner typed after their win; null when the laptops' clocks cannot
+            # tell who typed what.
             "typedSpots": shelf_layouts.typed_spots(show) if wins else [],
         }
     )

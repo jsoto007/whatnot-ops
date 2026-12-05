@@ -24,10 +24,10 @@ export interface ShelfLayout {
   units: LayoutUnit[]
 }
 /**
- * The shop's shelves, which every show uses until a person changes them, and what the shows on
- * now that have wins hold fixed: `liveWithWins` names them, `typedSpots` are the spots their
- * winners typed after a win (null = every spot with a product, because a laptop's clock cannot
- * tell who typed what).
+ * The shop's shelves, which every show uses until a person changes them, and the shows on now
+ * that have wins: `liveWithWins` names them, `typedSpots` are the spots their winners typed after
+ * a win (null = a laptop's clock cannot tell who typed what), so the page can say which picks a
+ * save re-points before it saves.
  */
 export interface ShopShelves {
   layout: ShelfLayout
@@ -113,21 +113,41 @@ export function arrivals(chosen: string[], target: string[]): { from: string; to
   return chosen.map((from) => ({ from, to: own.has(from) ? from : spare[i++] }))
 }
 
-/** Every saved code with its product, to tell what a win has fixed. */
-export function savedProducts(layout: ShelfLayout): Map<string, number | null> {
-  const out = new Map<string, number | null>()
-  for (const u of layout.units) for (const row of u.shelves) for (const s of row) out.set(s.spot, s.skuId)
-  return out
+/** A winner's pick a save would re-point: the spot they typed, and what it held and will hold. */
+export interface PickMove {
+  code: string
+  was: string | null
+  now: string | null
+  /** The spot itself goes away (or its number now names nothing). */
+  gone: boolean
 }
 
+const inOrder = (a: string, b: string) => a[0].localeCompare(b[0]) || Number(a.slice(1)) - Number(b.slice(1))
+
 /**
- * Whether a spot's product is fixed: on a show with wins, a saved spot that held a product and a
- * winner typed after their win keeps it (or every such spot, when who typed what cannot be told).
- * Its count can still change.
+ * The winners' picks a save would re-point. Shelves always save (Javier's call, 2026-12-04), but
+ * a pick is read after the show against the shelves as they are then, so the page names these
+ * first: every spot a winner typed whose product the save changes, takes off or takes away
+ * (numbers shifting included, since a code is its place). `typed` null: who typed what cannot be
+ * told, so every spot that held a product counts. In shelf order (A2 before A10).
  */
-export function productFixed(code: string, saved: Map<string, number | null>, wins: boolean, typed: string[] | null): boolean {
-  if (!wins || saved.get(code) == null) return false
-  return typed === null || typed.includes(code)
+export function picksMoved(layout: ShelfLayout, units: DraftUnit[], typed: string[] | null): PickMove[] {
+  const before = new Map<string, LayoutSpot>()
+  for (const u of layout.units) for (const row of u.shelves) for (const s of row) before.set(s.spot, s)
+  const after = new Map<string, Cell>()
+  for (const unit of units) {
+    const codes = codesOf(unit)
+    unit.shelves.forEach((row, s) => row.forEach((cell, i) => after.set(codes[s][i], cell)))
+  }
+  const asked = typed ?? [...before.values()].filter((s) => s.skuId !== null).map((s) => s.spot)
+  const out: PickMove[] = []
+  for (const code of new Set(asked)) {
+    const was = before.get(code)
+    const now = after.get(code)
+    if ((was?.skuId ?? null) === (now?.skuId ?? null)) continue
+    out.push({ code, was: was?.skuId != null ? was.name : null, now: now?.skuId != null ? now.name : null, gone: now === undefined })
+  }
+  return out.sort((a, b) => inOrder(a.code, b.code))
 }
 
 export const SHELVES_KEY = ['shelves', 'shop']

@@ -1,10 +1,9 @@
 """Shelving units (services/shelf_layouts.py): the shop's one layout, which every show on now
-uses, copying units into it, a show laid out from spot lines, and spots fixed once a show on now
-has wins. Names here are made up."""
+uses, copying units into it, a show laid out from spot lines, and a show on now with wins taking
+every save. Names here are made up."""
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from sqlalchemy import select
 
 from app.db import db
@@ -429,14 +428,14 @@ def test_copying_says_what_is_wrong(app, client, world, sign_in):
         assert r.status_code == 400 and words in r.get_json()["error"], (body, r.get_json())
 
 
-# ---------- once a show on now has wins its spots are fixed ----------
+# ---------- a show on now with wins takes every save ----------
 
 
-def test_once_a_show_on_now_has_wins_its_spots_are_fixed(app, client, world, sign_in):
-    p = _products(app, world, "BLU")
-    h = sign_in(world["org"], "manager")
-    red, blu = {"skuId": p["RED"], "quantity": 2}, {"skuId": p["BLU"]}
-    top = [red, {"skuId": p["BLU"]}, None, None]  # A1 RED, A2 BLU, A3 and A4 empty
+def _on_air_with_picks(app, client, world, h, p):
+    """The shop: A1 RED (2), A2 BLU, A3 and A4 empty, a shelf below. A show on now where one
+    winner typed A1 (a spot with a product) and another A3 (an empty one); a viewer typed A2."""
+    red = {"skuId": p["RED"], "quantity": 2}
+    top = [red, {"skuId": p["BLU"]}, None, None]
     assert _put_shop(client, h, [{"letter": "A", "shelves": [top, [None]]}], 0).status_code == 200
     show = _new_recording(app, world, "on-air")
     say_at(
@@ -444,79 +443,93 @@ def test_once_a_show_on_now_has_wins_its_spots_are_fixed(app, client, world, sig
         show,
         [
             (0, *won("lani808", 11)),
-            (1, "lani808", "a1 please"),  # a winner's pick of a spot with a product
+            (1, "lani808", "a1 please"),
             (2, *won("kat.c", 12)),
-            (3, "kat.c", "A3"),  # a winner's pick of an empty spot
+            (3, "kat.c", "A3"),
             (4, "4x4_deals", "A2"),  # not a winner: picks nothing
         ],
     )
     run(app, show)
+    return show
+
+
+def _save(client, h, top, rest=([None],), more=()):
+    version = client.get("/api/shelves").get_json()["layout"]["version"]
+    return _put_shop(client, h, [{"letter": "A", "shelves": [top, *rest]}, *more], version)
+
+
+def test_a_show_on_now_takes_every_save_whatever_its_winners_typed(app, client, world, sign_in):
+    """Javier's call, 2026-12-04: shelves are laid out by an admin regardless of what people
+    win. The page asks first; the server refuses nothing for it."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    show = _on_air_with_picks(app, client, world, h, p)
+    # What the page asks about: the spots a winner typed after their win, never a viewer's.
     got = client.get(f"/api/shows/{show}/shelves").get_json()
-    # What is fixed: the spots a winner typed after their win, never a viewer's.
     assert (got["hasWins"], got["typedSpots"]) == (True, ["A1", "A3"])
     shop = client.get("/api/shelves").get_json()
     assert (shop["hasWins"], shop["typedSpots"]) == (True, ["A1", "A3"])
     assert len(shop["liveWithWins"]) == 1
-
-    def tried(top_, rest=([None],), more=()):
-        version = client.get("/api/shelves").get_json()["layout"]["version"]
-        units = [{"letter": "A", "shelves": [top_, *rest]}, *more]
-        return _put_shop(client, h, units, version)
-
-    # The product a winner picked cannot change, nor be taken off; the whole save is refused,
-    # in words that name the show and the spot.
-    r = tried([blu, {"skuId": p["BLU"]}, None, None])
-    assert r.status_code == 409 and "A1" in r.get_json()["error"]
-    assert "is on now and has wins" in r.get_json()["error"]
-    assert client.get("/api/shelves").get_json()["layout"]["version"] == 1
-    r = tried([None, {"skuId": p["BLU"]}, None, None])
-    assert r.status_code == 409 and "A1" in r.get_json()["error"]
-    # Numbers cannot shift: a spot added on the top shelf would make A5 another spot.
-    r = tried([red, {"skuId": p["BLU"]}, None, None, None])
-    assert r.status_code == 409 and "A5" in r.get_json()["error"]
-    # Allowed: an empty spot a winner typed gets its product (a layout finished late), a spot
-    # no winner typed changes, counts change, spots and units are added at the end.
-    r = tried(
-        [{"skuId": p["RED"], "quantity": 0}, {"skuId": p["RED"]}, blu, None],
-        rest=([None, None],),
-        more=[{"letter": "B", "shelves": [[None]]}],
-    )
+    blu = {"skuId": p["BLU"]}
+    # A typed spot's product changes, a spot comes on the top shelf (numbers shift), a shelf
+    # goes: all saved, and the show on now has it at once.
+    r = _save(client, h, [blu, {"skuId": p["RED"]}, None, None, None], rest=())
     assert r.status_code == 200, r.get_json()
-    now = [
-        [("A1", "RED", 0), ("A2", "RED", None), ("A3", "BLU", None), ("A4", None, None)],
-        [("A5", None, None), ("A6", None, None)],
+    assert _grid(_show_layout(client, show))["A"] == [
+        [
+            ("A1", "BLU", None),
+            ("A2", "RED", None),
+            ("A3", None, None),
+            ("A4", None, None),
+            ("A5", None, None),
+        ],
     ]
-    assert _grid(_show_layout(client, show))["A"] == now
-    # A spot that is there cannot be taken away, even an empty one at the end.
-    r = tried([red, {"skuId": p["RED"]}, blu, None], rest=([None],))
-    assert r.status_code == 409 and "A6" in r.get_json()["error"]
-    # Laid out from spot lines, the show is held to the same rule.
-    with app.app_context(), pytest.raises(shelf_layouts.Locked):
-        shelves.save(db.session.get(Show, show), [("A1", "BLU")])
-    # Once the show is over the shop's change goes through; the show keeps what it ended with.
+    with app.app_context():
+        spots = shelves.spots(db.session.get(Show, show))
+    assert {code: sku_id for code, (sku_id, _) in spots.items()} == {"A1": p["BLU"], "A2": p["RED"]}
+    # A unit goes away, spot lines lay the show out: saved as well.
+    assert _save(client, h, [None], more=[{"letter": "B", "shelves": [[blu]]}]).status_code == 200
+    with app.app_context():
+        shelves.save(db.session.get(Show, show), [("A1", "RED")])
+        db.session.commit()
+    # Once the show is over it keeps what it ended with.
     _over(app, show)
-    assert tried([blu]).status_code == 200
-    assert _grid(_show_layout(client, show))["A"] == now
+    ended = _grid(_show_layout(client, show))
+    assert _save(client, h, [blu]).status_code == 200
+    assert _grid(_show_layout(client, show)) == ended
     assert client.get("/api/shelves").get_json()["hasWins"] is False
 
 
-def test_the_rule_for_a_show_with_wins():
-    old = {"A1": (0, 5), "A2": (0, None), "A3": (0, 6), "A4": (1, None)}
-    same = dict(old)
-    assert shelf_layouts.locked_changes(old, same, {"A1", "A2"}) is None
-    # A typed spot with a product keeps it; an untyped one may change.
-    assert "A1" in shelf_layouts.locked_changes(old, {**old, "A1": (0, 6)}, {"A1"})
-    assert shelf_layouts.locked_changes(old, {**old, "A3": (0, 5)}, {"A1"}) is None
-    # A typed empty spot may get a product.
-    assert shelf_layouts.locked_changes(old, {**old, "A2": (0, 7)}, {"A2"}) is None
-    # When it cannot be told who typed what, no spot's product changes.
-    assert "A3" in shelf_layouts.locked_changes(old, {**old, "A3": (0, 5)}, None)
-    assert shelf_layouts.locked_changes(old, {**old, "A2": (0, 7)}, None) is None
-    # A spot never moves to another shelf nor goes away; new ones may come.
-    assert "A4" in shelf_layouts.locked_changes(old, {**old, "A4": (0, None)}, set())
-    gone = {k: v for k, v in old.items() if k != "A4"}
-    assert "A4" in shelf_layouts.locked_changes(old, gone, set())
-    assert shelf_layouts.locked_changes(old, {**old, "A5": (1, 9), "B1": (0, None)}, set()) is None
+def test_a_typed_spot_keeps_a_product_gone_out_of_use(app, client, world, sign_in):
+    """Javier's call, 2026-12-04: a product taken out of use while it stands on a spot a winner
+    typed stays there in the show on now, so the pick still names what the winner saw; anywhere
+    else it comes as an empty spot. The save is never refused for it."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    show = _on_air_with_picks(app, client, world, h, p)
+    with app.app_context():
+        db.session.get(Sku, p["RED"]).active = False  # on A1, which lani808 typed
+        db.session.get(Sku, p["BLU"]).active = False  # on A2, which only a viewer typed
+        db.session.commit()
+    # Any save of the shop's: here a count on the empty A4.
+    r = _save(client, h, [{"skuId": p["RED"], "quantity": 2}, {"skuId": p["BLU"]}, None, None])
+    assert r.status_code == 200, r.get_json()
+    assert _grid(_show_layout(client, show))["A"][0][:2] == [("A1", "RED", 2), ("A2", None, None)]
+    with app.app_context():
+        held = shelves.read(db.session.get(Show, show))
+        # What picks read is unchanged: a product out of use is never named by a pick or
+        # suggested in Review (shelves.spots); a person decides, seeing it on the show's shelves.
+        assert shelves.spots(db.session.get(Show, show)) == {}
+    assert [(x["spot"], x["code"]) for x in held] == [("A1", "RED")]
+    # Moved by a person to the typed A3, where the show never had it: the show does not take it
+    # (only what it already holds stays), and the save still goes through.
+    r = _save(client, h, [None, None, {"skuId": p["RED"]}, None])
+    assert r.status_code == 200, r.get_json()
+    assert _grid(_show_layout(client, show))["A"][0][:3] == [
+        ("A1", None, None),
+        ("A2", None, None),
+        ("A3", None, None),
+    ]
 
 
 # ---------- cost ----------

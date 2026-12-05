@@ -17,15 +17,16 @@ import {
   fetchShopShelves,
   nextLetter,
   payload,
-  productFixed,
-  savedProducts,
+  picksMoved,
   spotCount,
   stockWords,
   type Cell,
   type DraftUnit,
+  type PickMove,
   type ShelfLayout,
   type ShopShelves,
 } from '../../lib/shelves'
+import { Modal } from '../Modal'
 import { CopyUnits } from './CopyUnits'
 import '../../styles/shelves.css'
 
@@ -42,9 +43,9 @@ const skuTitle = (s: { productName: string; name: string }) => `${s.productName}
  * and a show that is over keeps what it had (api/app/services/shelf_layouts.py). Lettered
  * cabinets stand side by side, each a stack of shelves whose spots number on from the top shelf
  * down. Edits stay on screen until "Save shelves"; a save names the version it read (409 when
- * someone saved in between). While a show on now has wins, the board holds to the server's rule
- * for it: no spot goes away or moves, a spot a winner typed keeps its product, new spots only at
- * the end of the bottom shelf.
+ * someone saved in between). Shelves always save, wins or not (Javier's call, 2026-12-04); when a
+ * save would re-point a winner's pick in a show on now (`picksMoved`), the page names those picks
+ * first and the person saves anyway or goes back.
  */
 export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const qc = useQueryClient()
@@ -59,15 +60,14 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const [dragging, setDragging] = useState<number | null>(null)
   const [dropAt, setDropAt] = useState<number | null>(null)
   const [refocus, setRefocus] = useState<string | null>(null)
+  const [asking, setAsking] = useState<PickMove[] | null>(null)
   const board = useRef<HTMLElement>(null)
 
   const layout = read.data?.layout
   const wins = read.data?.hasWins ?? false
   const live = read.data?.liveWithWins ?? []
-  // null (not []) when a laptop's clock cannot tell who typed what: every spot with a product stays.
+  // null (not []) when a laptop's clock cannot tell who typed what: every spot that held a product counts.
   const typed = read.data ? read.data.typedSpots : []
-  const saved = useMemo(() => (layout ? savedProducts(layout) : new Map<string, number | null>()), [layout])
-  const savedLetters = useMemo(() => new Set(layout?.units.map((u) => u.letter) ?? []), [layout])
   const units = useMemo(() => draft?.units ?? (layout ? draftOf(layout) : []), [draft, layout])
   const skus = useMemo<PickableSku[]>(
     () => (products.data?.products ?? []).flatMap((p) => p.skus.map((s) => ({ ...s, productName: p.name, active: s.active !== false && p.active }))),
@@ -103,8 +103,7 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
     },
     onError: async (e, d) => {
       if (e instanceof ApiError && e.status === 409) {
-        // Either someone saved in between (the version moved) or the change breaks the rule for
-        // a show on now with wins; only the first loses this screen's edits, and only when asked.
+        // Someone saved in between: this screen's edits go only when the person asks.
         const fresh = await qc.fetchQuery({ queryKey: SHELVES_KEY, queryFn: fetchShopShelves }).catch(() => null)
         setProblem({ text: e.message, stale: fresh !== null && fresh.layout.version !== d.base })
       } else {
@@ -114,6 +113,14 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   })
 
   const dirty = draft !== null
+  // A save that would re-point a winner's pick in a show on now is named first (Javier's call,
+  // 2026-12-04: warn, then save); any other save goes at once.
+  const trySave = () => {
+    if (!draft || !layout) return
+    const moved = wins ? picksMoved(layout, draft.units, typed) : []
+    if (moved.length) setAsking(moved)
+    else save.mutate(draft)
+  }
   const discard = () => {
     setDraft(null)
     setProblem(null)
@@ -163,10 +170,7 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
     )
   }
 
-  const isNewUnit = (u: DraftUnit) => !savedLetters.has(u.letter)
-  const codeRemovable = (code: string) => !wins || !saved.has(code)
-  const unitRemovable = (u: DraftUnit) => !wins || isNewUnit(u)
-  const spotAddable = (u: DraftUnit, s: number) => spotCount(u) < MAX_UNIT_SPOTS && (!wins || isNewUnit(u) || s === u.shelves.length - 1)
+  const spotAddable = (u: DraftUnit) => spotCount(u) < MAX_UNIT_SPOTS
   const pos = selected && units[selected.u]?.shelves[selected.s]?.[selected.i] ? selected : null
 
   function addUnit() {
@@ -200,8 +204,7 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
     edit((us) => void us.splice(u, 1))
     setSelected(null)
   }
-  // A unit's letter is its name: moving it on screen never changes a code, so it is allowed even
-  // while a show on now has wins.
+  // A unit's letter is its name: moving it on screen never changes a code.
   const moveUnit = (from: number, to: number) => {
     if (from === to || to < 0 || to >= units.length) return
     const letter = units[from].letter
@@ -235,14 +238,12 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
       {head}
 
       {wins && (
-        <div className="bp-note" role="status" data-testid="spots-fixed">
-          <LockIcon size={18} />
+        <div className="bp-note" role="status" data-testid="live-wins">
           <span>
             <b>
-              {names || 'A show on now'} {many ? 'are' : 'is'} on now and {many ? 'have' : 'has'} wins, so {many ? 'their' : 'its'} spots are fixed.
+              {names || 'A show on now'} {many ? 'are' : 'is'} on now and {many ? 'have' : 'has'} wins.
             </b>{' '}
-            {typed === null ? "A laptop's clock can't tell who typed what, so every spot with a product keeps it until the show is over." : 'A spot a winner typed keeps its product until the show is over.'} Spots can&apos;t be taken away or renumbered. You can still change counts, fill empty spots,
-            and add spots at the end of the bottom shelf.
+            Winners&apos; picks are read against these shelves after the show. If a save changes a spot a winner typed, you&apos;ll see which picks it changes before it saves.
           </span>
         </div>
       )}
@@ -314,8 +315,8 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
                               [
                                 ['Move left', () => moveUnit(u, u - 1), u > 0, false],
                                 ['Move right', () => moveUnit(u, u + 1), u < units.length - 1, false],
-                                ['Remove the bottom shelf', () => removeBottomShelf(u), unit.shelves.length > 1 && unit.shelves[unit.shelves.length - 1].every((_, i) => codeRemovable(codes[unit.shelves.length - 1][i])), true],
-                                [`Remove unit ${unit.letter}`, () => removeUnit(u), unitRemovable(unit), true],
+                                ['Remove the bottom shelf', () => removeBottomShelf(u), unit.shelves.length > 1, true],
+                                [`Remove unit ${unit.letter}`, () => removeUnit(u), true, true],
                               ] as const
                             ).map(([label, act, ok, danger]) => (
                               <li key={label} role="none">
@@ -355,14 +356,13 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
                                 key={codes[s][i]}
                                 code={codes[s][i]}
                                 cell={cell}
-                                fixed={productFixed(codes[s][i], saved, wins, typed)}
                                 selected={pos?.u === u && pos.s === s && pos.i === i}
                                 onSelect={canEdit ? () => setSelected({ u, s, i }) : undefined}
                               />
                             ))}
                             {canEdit && (
                               <span className="bp-add-spot">
-                                <button type="button" className="bp-dashed" aria-label={`Add a spot to shelf ${s + 1} of unit ${unit.letter}`} disabled={!spotAddable(unit, s)} onClick={() => addSpot(u, s)}>
+                                <button type="button" className="bp-dashed" aria-label={`Add a spot to shelf ${s + 1} of unit ${unit.letter}`} disabled={!spotAddable(unit)} onClick={() => addSpot(u, s)}>
                                   <PlusIcon size={14} />
                                 </button>
                                 <small aria-hidden="true">S{s + 1}</small>
@@ -394,9 +394,6 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
               code: spot.code,
               where: `unit ${spot.unit.letter}, shelf ${spot.s + 1}, ${ordinal(spot.i + 1)} from the left`,
               cell: spot.unit.shelves[spot.s][spot.i],
-              fixed: productFixed(spot.code, saved, wins, typed),
-              unknownTyped: typed === null,
-              removable: codeRemovable(spot.code),
             }
           }
           skus={skus}
@@ -404,8 +401,55 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
           saving={save.isPending}
           onChange={(cell) => pos && setCell(pos, cell)}
           onRemove={() => pos && removeSpot(pos)}
-          onSave={() => draft && save.mutate(draft)}
+          onSave={trySave}
         />
+      )}
+
+      {asking && (
+        <Modal
+          title="Change what winners picked?"
+          sub={
+            <>
+              {names || 'A show on now'} {many ? 'are' : 'is'} on now. Winners&apos; picks are read against these shelves after the show, so saving changes {asking.length === 1 ? 'this pick' : 'these picks'}:
+            </>
+          }
+          onClose={() => setAsking(null)}
+          className="bp-dialog"
+          footer={
+            <>
+              <button type="button" className="bp-btn" onClick={() => setAsking(null)}>
+                Go back
+              </button>
+              <button
+                type="button"
+                className="bp-btn primary"
+                onClick={() => {
+                  setAsking(null)
+                  if (draft) save.mutate(draft)
+                }}
+              >
+                Save anyway
+              </button>
+            </>
+          }
+        >
+          <div className="bp-dialog-body" data-testid="picks-moved">
+            <ul className="bp-moves">
+              {asking.map((m) => (
+                <li key={m.code}>
+                  <code>{m.code}</code>
+                  <span>
+                    {m.was ?? 'Empty'} <span aria-hidden="true">→</span> <span className="sr-only">becomes</span> {m.now ?? (m.gone ? 'no spot (it goes away)' : 'empty')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="bp-hint">
+              {typed === null ? "A laptop's clock can't tell who typed what, so this lists every spot with a product that changes. " : 'A winner typed each of these after their win. '}
+              After the show, each of these picks reads what its spot holds then.
+            </p>
+          </div>
+        </Modal>
       )}
 
       {problem && (
@@ -441,12 +485,6 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
           <span className="bp-swatch bp-retired" />
           Product no longer in use
         </li>
-        {wins && (
-          <li>
-            <LockIcon size={14} />
-            {typed === null ? 'Product fixed while the show is on' : 'A winner typed it: product fixed'}
-          </li>
-        )}
       </ul>
 
       {copying && (
@@ -466,10 +504,10 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   )
 }
 
-function Spot({ code, cell, fixed, selected, onSelect }: { code: string; cell: Cell; fixed: boolean; selected: boolean; onSelect?: () => void }) {
+function Spot({ code, cell, selected, onSelect }: { code: string; cell: Cell; selected: boolean; onSelect?: () => void }) {
   const empty = cell.skuId === null
   const retired = !empty && !cell.inUse
-  const label = empty ? `${code}: empty${onSelect ? ', add a product' : ''}` : `${code}: ${cell.name}${retired ? ', no longer in use' : ''}${cell.quantity === null ? '' : `, ${cell.quantity} on the spot`}${fixed ? ', product fixed' : ''}`
+  const label = empty ? `${code}: empty${onSelect ? ', add a product' : ''}` : `${code}: ${cell.name}${retired ? ', no longer in use' : ''}${cell.quantity === null ? '' : `, ${cell.quantity} on the spot`}`
   const className = 'bp-spot' + (empty ? ' bp-vacant' : retired ? ' bp-retired' : '')
   const body = empty ? (
     <>
@@ -479,10 +517,7 @@ function Spot({ code, cell, fixed, selected, onSelect }: { code: string; cell: C
     </>
   ) : (
     <>
-      <span className="bp-code">
-        {code}
-        {fixed && <LockIcon size={12} />}
-      </span>
+      <span className="bp-code">{code}</span>
       <span className="bp-name">{cell.name}</span>
       <span className="bp-foot">
         <span className="bp-sku">{cell.code}</span>
@@ -501,7 +536,7 @@ function Spot({ code, cell, fixed, selected, onSelect }: { code: string; cell: C
   )
 }
 
-type PanelSpot = { code: string; where: string; cell: Cell; fixed: boolean; unknownTyped: boolean; removable: boolean }
+type PanelSpot = { code: string; where: string; cell: Cell }
 
 /**
  * The selected spot, under the board: its product (a search with the matches listed, each with
@@ -541,7 +576,7 @@ function SpotPanel({
       </section>
     )
   }
-  const { code, where, cell, fixed, unknownTyped, removable } = spot
+  const { code, where, cell } = spot
   const empty = cell.skuId === null
   const setCount = (n: number | null) => onChange({ ...cell, quantity: n === null ? null : Math.max(0, Math.min(MAX_QUANTITY, n)) })
   return (
@@ -550,12 +585,7 @@ function SpotPanel({
         <h2 id="bp-spot-title">
           Spot <code>{code}</code> <small>· {where}</small>
         </h2>
-        {fixed && (
-          <p className="bp-note small">
-            {unknownTyped ? `A laptop's clock can't tell who typed what, so ${code} keeps its product while the show is on.` : `A winner typed ${code}, so its product is fixed while the show is on.`} Its count can still change.
-          </p>
-        )}
-        <ProductSearch code={code} cell={cell} fixed={fixed} skus={skus} onChange={onChange} />
+        <ProductSearch code={code} cell={cell} skus={skus} onChange={onChange} />
       </div>
       <div className="bp-col count">
         <span className="bp-label bp-count-label" id="bp-count-label">
@@ -584,11 +614,11 @@ function SpotPanel({
       </div>
       <div className="bp-col actions">
         {empty ? (
-          <button type="button" className="bp-btn danger" disabled={!removable} onClick={onRemove} title={removable ? undefined : 'A spot of a show on now with wins stays: numbers never shift'}>
+          <button type="button" className="bp-btn danger" onClick={onRemove}>
             Remove this spot
           </button>
         ) : (
-          <button type="button" className="bp-btn danger" disabled={fixed} onClick={() => onChange({ ...EMPTY })}>
+          <button type="button" className="bp-btn danger" onClick={() => onChange({ ...EMPTY })}>
             Empty this spot
           </button>
         )}
@@ -602,7 +632,7 @@ function SpotPanel({
  * The spot's product: type to search, the best matches listed with their stock, the spot's own
  * product marked. A product no longer in use may stay where it is, but is never offered.
  */
-function ProductSearch({ code, cell, fixed, skus, onChange }: { code: string; cell: Cell; fixed: boolean; skus: PickableSku[]; onChange: (cell: Cell) => void }) {
+function ProductSearch({ code, cell, skus, onChange }: { code: string; cell: Cell; skus: PickableSku[]; onChange: (cell: Cell) => void }) {
   const id = useId()
   const [query, setQuery] = useState('')
   const list = useRef<HTMLDivElement>(null)
@@ -628,26 +658,20 @@ function ProductSearch({ code, cell, fixed, skus, onChange }: { code: string; ce
 
   return (
     <>
-      {fixed ? (
-        <span className="bp-label">Product on this spot</span>
-      ) : (
-        <label htmlFor={`${id}-q`} className="bp-label">
-          Product on this spot
-        </label>
-      )}
-      {!fixed && (
-        <input
-          id={`${id}-q`}
-          className="bp-search"
-          type="search"
-          autoComplete="off"
-          placeholder="Search by name or code"
-          value={query}
-          aria-controls={`${id}-list`}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => step(e, -1)}
-        />
-      )}
+      <label htmlFor={`${id}-q`} className="bp-label">
+        Product on this spot
+      </label>
+      <input
+        id={`${id}-q`}
+        className="bp-search"
+        type="search"
+        autoComplete="off"
+        placeholder="Search by name or code"
+        value={query}
+        aria-controls={`${id}-list`}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => step(e, -1)}
+      />
       {(hits.length > 0 || standing) && (
         <div role="listbox" id={`${id}-list`} aria-label={`Products for ${code}`} className="bp-results" ref={list}>
           {standing && (
@@ -664,10 +688,9 @@ function ProductSearch({ code, cell, fixed, skus, onChange }: { code: string; ce
               type="button"
               role="option"
               aria-selected={s.id === cell.skuId}
-              aria-disabled={fixed && s.id !== cell.skuId}
               className="bp-option"
               key={s.id}
-              onClick={() => !fixed && pick(s)}
+              onClick={() => pick(s)}
               onKeyDown={(e) => step(e, n)}
             >
               <span className="grow">
@@ -679,8 +702,8 @@ function ProductSearch({ code, cell, fixed, skus, onChange }: { code: string; ce
           ))}
         </div>
       )}
-      {!fixed && typed && hits.length === 0 && <p className="bp-hint">No product in use matches “{query.trim()}”.</p>}
-      {!fixed && !typed && cell.skuId === null && <p className="bp-hint">Type part of a product&apos;s name or its code.</p>}
+      {typed && hits.length === 0 && <p className="bp-hint">No product in use matches “{query.trim()}”.</p>}
+      {!typed && cell.skuId === null && <p className="bp-hint">Type part of a product&apos;s name or its code.</p>}
     </>
   )
 }
@@ -712,14 +735,6 @@ function DotsIcon() {
       <circle cx="2" cy="2" r="1.8" />
       <circle cx="9" cy="2" r="1.8" />
       <circle cx="16" cy="2" r="1.8" />
-    </svg>
-  )
-}
-function LockIcon({ size }: { size: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-      <rect x="3" y="7" width="10" height="7" rx="1.5" />
-      <path d="M5 7V5a3 3 0 0 1 6 0v2" />
     </svg>
   )
 }

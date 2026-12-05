@@ -380,13 +380,17 @@ commands.
   writes a layout, and every write puts a show's spots that hold a product into
   `show_shelves` in the same transaction: picks keep reading only that (`shelves.spots` /
   `said`), and `shelves._sources` counts a show with units as laid out. A save names the
-  version it read (409 when stale). **Once a show on now has a win its spots are fixed**
-  (`locked_changes`): no spot goes away or moves to another shelf (numbers never shift), and
-  a spot a winner typed after their win keeps the product it had (an empty one may get one:
-  a layout finished late); when the clocks cannot tell who typed what, no spot's product
-  changes. A shop save that would break that for any show on now is refused WHOLE (409 that
-  names the show); after the show is over the same change goes through. The page reads
-  which shows on now have wins and their typed spots (`live_locks`). Copying goes only into
+  version it read (409 when stale). **Wins never refuse a save** (Javier's call 2026-12-04,
+  replacing "spots are fixed once a show has a win": shelves are laid out by an admin
+  "regardless of what people win"). A winner's pick is read after the show against the
+  layout as it is then, so before a save that changes what a spot a winner typed holds
+  (product changed, taken off, or the spot gone or renumbered) the page lists those picks and
+  the person saves anyway or goes back (`live_picks` gives the shows on now with wins and their
+  typed spots; `picksMoved` in `web/src/lib/shelves.ts`; when the clocks cannot tell who typed
+  what, every spot that held a product counts). A product gone out of use stays on a spot a
+  winner of a show on now typed, in that show's copy, where the copy already held it
+  (`_kept`): the show still says what the winner saw. Picks themselves are unchanged: a
+  product out of use is never named or suggested (`shelves.spots`), a person decides. Copying goes only into
   the shop's layout and never overwrites: a unit keeps its letter when free, else takes the
   next one; a product no longer in use comes as an empty spot. Merges and splits carry the
   units (`carry`).
