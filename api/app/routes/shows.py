@@ -28,6 +28,7 @@ from ..services import (
     recordings,
     sale_chat,
     sale_mode,
+    shelf_layouts,
     shelves,
     show_merge,
 )
@@ -288,61 +289,20 @@ def get_shelves(show_id: int):
     show = _show_or_404(show_id)
     if show is None:
         return jsonify({"error": "show not found"}), 404
-    return jsonify({"shelves": shelves.read(show), "canCopy": shelves.can_copy(show)})
-
-
-@bp.post("/<int:show_id>/shelves/copy")
-@require("review.act")
-def copy_shelves(show_id: int):
-    """Lay the show's shelves out as the shop's last show had them."""
-    show = _show_or_404(show_id)
-    if show is None:
-        return jsonify({"error": "show not found"}), 404
-    try:
-        layout = shelves.copy_last(show)
-    except shelves.ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
-    audit.record(
-        g.u.organization_id,
-        "show.shelves",
-        user=g.u,
-        target_type="show",
-        target_id=show.id,
-        details={"spots": len(layout), "copied": True},
+    wins = shelf_layouts.has_wins(show)
+    return jsonify(
+        {
+            "shelves": shelves.read(show),
+            # The shelving units the show uses: the shop's, as it was when the show was last
+            # on (services/shelf_layouts.py). Read only: people lay out the shop's shelves
+            # (/api/shelves).
+            "layout": shelf_layouts.show_layout(show),
+            "hasWins": wins,
+            # The spots a winner typed after their win; null when the laptops' clocks cannot
+            # tell who typed what.
+            "typedSpots": shelf_layouts.typed_spots(show) if wins else [],
+        }
     )
-    db.session.commit()
-    return jsonify({"shelves": layout, "canCopy": False})
-
-
-@bp.post("/<int:show_id>/shelves")
-@require("review.act")
-def save_shelves(show_id: int):
-    """Lay out the show's shelves: `shelves` is [{spot: "B4", code: "<product code>"}]."""
-    show = _show_or_404(show_id)
-    if show is None:
-        return jsonify({"error": "show not found"}), 404
-    given = (request.get_json(silent=True) or {}).get("shelves")
-    if not isinstance(given, list) or not all(
-        isinstance(r, dict) and isinstance(r.get("spot"), str) and isinstance(r.get("code"), str)
-        for r in given
-    ):
-        return jsonify({"error": "Send the shelf spots as a list of spot and product code."}), 400
-    try:
-        layout = shelves.save(show, [(r["spot"], r["code"]) for r in given])
-    except shelves.ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
-    audit.record(
-        g.u.organization_id,
-        "show.shelves",
-        user=g.u,
-        target_type="show",
-        target_id=show.id,
-        details={"spots": len(layout)},
-    )
-    db.session.commit()
-    return jsonify({"shelves": layout})
 
 
 @bp.post("/<int:show_id>/mode")
@@ -358,6 +318,7 @@ def set_mode(show_id: int):
         return jsonify({"error": "Say how this show is sold."}), 400
     try:
         before, now = sale_mode.set_show(show, body["mode"])
+        shelf_layouts.catch_up(show.organization_id)
     except sale_mode.ModeError as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), e.status

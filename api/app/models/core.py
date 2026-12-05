@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -209,6 +210,84 @@ class ShowShelf(db.Model):
     )
     code: Mapped[str] = mapped_column(String(4), primary_key=True)
     sku_id: Mapped[int] = mapped_column(ForeignKey("skus.id"), nullable=False)
+
+
+class ShelfLayout(db.Model):
+    """A set of shelving units (services/shelf_layouts.py): the shop's own, laid out before any
+    show (`show_id` None, one per shop), or one show's copy, which a new winner's-pick show takes
+    from the shop's when it is made. A show's spots that hold a product are also rows of
+    show_shelves, the table picks read; only shelf_layouts writes either. `version` goes up by
+    one on every save, so a save made from an older reading is refused, never lost."""
+
+    __tablename__ = "shelf_layouts"
+    __table_args__ = (
+        Index(
+            "uq_shelf_layouts_shop",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("show_id IS NULL"),
+        ),
+        UniqueConstraint("show_id", name="uq_shelf_layouts_show"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    show_id: Mapped[int | None] = mapped_column(ForeignKey("shows.id", ondelete="CASCADE"))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    units: Mapped[list["ShelfUnit"]] = relationship(
+        order_by="ShelfUnit.position", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ShelfUnit(db.Model):
+    """One shelving unit of a layout: its letter is its name ("A"), never changed by moving it;
+    `position` is only where it stands on screen, left to right."""
+
+    __tablename__ = "shelf_units"
+    __table_args__ = (
+        UniqueConstraint("layout_id", "letter", name="uq_shelf_units_layout_letter"),
+        CheckConstraint("letter ~ '^[A-Z]$'", name="ck_shelf_units_letter"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    layout_id: Mapped[int] = mapped_column(
+        ForeignKey("shelf_layouts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    letter: Mapped[str] = mapped_column(String(1), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    spots: Mapped[list["ShelfSpot"]] = relationship(
+        order_by="ShelfSpot.number", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ShelfSpot(db.Model):
+    """One spot of a unit: "A7" is unit A, number 7. Numbers run on from the top shelf down,
+    left to right (`shelf` 0 is the top one), so they follow from where the spot stands. An
+    empty spot has no product; `quantity` is how many units were put on it (None: not
+    counted)."""
+
+    __tablename__ = "shelf_spots"
+    __table_args__ = (
+        CheckConstraint("number BETWEEN 1 AND 99", name="ck_shelf_spots_number"),
+        CheckConstraint("shelf >= 0", name="ck_shelf_spots_shelf"),
+        CheckConstraint("quantity IS NULL OR quantity >= 0", name="ck_shelf_spots_quantity"),
+    )
+
+    unit_id: Mapped[int] = mapped_column(
+        ForeignKey("shelf_units.id", ondelete="CASCADE"), primary_key=True
+    )
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    shelf: Mapped[int] = mapped_column(Integer, nullable=False)
+    sku_id: Mapped[int | None] = mapped_column(ForeignKey("skus.id", ondelete="SET NULL"))
+    quantity: Mapped[int | None] = mapped_column(Integer)
+
+    sku: Mapped["Sku | None"] = relationship()  # noqa: F821 (models/inventory.py)
 
 
 class ShowSaleMode(db.Model):

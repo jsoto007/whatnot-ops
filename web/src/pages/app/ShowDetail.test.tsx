@@ -177,31 +177,13 @@ test('Parse now says so when the show is already being parsed (409)', async () =
   expect(await screen.findByTestId('parse-error')).toHaveTextContent(busy)
 })
 
-test('a manager lays out the shelves; the page lists them by spot', async () => {
-  const saved: unknown[] = []
-  const layout = [{ spot: 'B4', skuId: 4, code: 'HOLO', name: 'Holo slab Charizard' }]
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url.endsWith('/shelves') && init?.method === 'POST') {
-        saved.push(JSON.parse(String(init.body)))
-        return new Response(JSON.stringify({ shelves: layout }), { status: 200 })
-      }
-      if (url.endsWith('/shelves')) return new Response(JSON.stringify({ shelves: [] }), { status: 200 })
-      if (url === '/api/shows/3') {
-        const show = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
-        return new Response(JSON.stringify({ show, stats: {} }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }),
-  )
-  const manager = { ...auth, can: () => true }
+const showRow = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
+function mountShelves(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
+  return render(
     <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={manager}>
-        <MemoryRouter initialEntries={['/app/shows/3?tab=shelves']}>
+      <AuthContext.Provider value={{ ...auth, can: () => true }}>
+        <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/app/shows/:id" element={<ShowDetail />} />
           </Routes>
@@ -209,77 +191,24 @@ test('a manager lays out the shelves; the page lists them by spot', async () => 
       </AuthContext.Provider>
     </QueryClientProvider>,
   )
-  expect(await screen.findByText('No shelves laid out for this show.')).toBeInTheDocument()
+}
+
+test("a show with no shelves says so and points to the shop's Shelves page", async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url === '/api/shows/3') return new Response(JSON.stringify({ show: showRow, stats: {}, noShelves: true }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  mountShelves('/app/shows/3')
   // The header reads in the shop's zone, like every other time on the page (live show, 2026-11-13).
   expect(await screen.findByText(/^Started 11:29\sPM/)).toBeInTheDocument()
-  fireEvent.change(screen.getByRole('textbox', { name: 'Shelf spots' }), { target: { value: ' b4  HOLO \n\n' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
-  expect(await screen.findByText('Holo slab Charizard')).toBeInTheDocument()
-  expect(saved).toEqual([{ shelves: [{ spot: 'b4', code: 'HOLO' }] }])
-  expect(screen.getByRole('textbox', { name: 'Shelf spots' })).toHaveValue('B4 HOLO')
-})
-
-test("a winner's-pick show with no shelves says so, and can copy the last show's", async () => {
-  const layout = [{ spot: 'B4', skuId: 4, code: 'HOLO', name: 'Holo slab Charizard' }]
-  const posts: string[] = []
-  let copied = false
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
-      if (url.endsWith('/shelves/copy') && init?.method === 'POST') {
-        posts.push(url)
-        copied = true
-        return new Response(JSON.stringify({ shelves: layout, canCopy: false }), { status: 200 })
-      }
-      if (url.endsWith('/shelves')) return new Response(JSON.stringify({ shelves: copied ? layout : [], canCopy: !copied }), { status: 200 })
-      if (url === '/api/shows/3') {
-        const show = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
-        return new Response(JSON.stringify({ show, stats: {}, noShelves: !copied }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }),
-  )
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
-    <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={{ ...auth, can: () => true }}>
-        <MemoryRouter initialEntries={['/app/shows/3']}>
-          <Routes>
-            <Route path="/app/shows/:id" element={<ShowDetail />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
-  )
-  const warning = await screen.findByTestId('no-shelves')
-  expect(warning).toHaveTextContent('This show has no shelves laid out.')
-  fireEvent.click(screen.getByRole('button', { name: 'Lay out the shelves' }))
-  fireEvent.click(await screen.findByTestId('copy-shelves'))
-  expect(await screen.findByText('Holo slab Charizard')).toBeInTheDocument()
-  expect(posts).toEqual(['/api/shows/3/shelves/copy'])
-  expect(screen.queryByTestId('copy-shelves')).toBeNull()
-})
-
-test('the shelves form waits for the saved layout: a failed read offers no save that would wipe it', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => (url.endsWith('/shelves') ? new Response(JSON.stringify({ error: 'Something went wrong.' }), { status: 500 }) : new Response('{}', { status: 404 }))),
-  )
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
-    <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={{ ...auth, can: () => true }}>
-        <MemoryRouter initialEntries={['/app/shows/3?tab=shelves']}>
-          <Routes>
-            <Route path="/app/shows/:id" element={<ShowDetail />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
-  )
-  expect(await screen.findByText('Something went wrong.')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Save shelves' })).toBeNull()
+  const note = await screen.findByTestId('no-shelves')
+  expect(note).toHaveTextContent('This show has no shelves laid out.')
+  // Nobody lays out one show apart from the shop: the note leads to the Shelves page, no tab.
+  expect(within(note).getByRole('link', { name: 'Lay out the shelves' })).toHaveAttribute('href', '/app/shelves')
+  expect(screen.queryByRole('tab', { name: 'Shelves' })).toBeNull()
 })
 
 /** The show page for a show that says how it sells; the server remembers each choice. */
@@ -325,19 +254,15 @@ test('a manager chooses how one show sells, and can send it back to the shop’s
   expect(select).toHaveValue('usual')
   expect(within(select).getByRole('option', { name: 'The shop’s usual way: Winners pick in chat' })).toBeInTheDocument()
   expect(screen.getByTestId('show-mode')).toHaveTextContent('The winner types a shelf spot in chat, like A5')
-  expect(screen.getByRole('tab', { name: 'Shelves' })).toBeInTheDocument()
 
   fireEvent.change(select, { target: { value: 'listing' } })
   await waitFor(() => expect(posts).toEqual([{ mode: 'listing' }]))
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Sold as' })).toHaveValue('listing'))
   expect(screen.getByTestId('show-mode')).toHaveTextContent('Each listing is one product.')
-  // Shelf spots are how a winner picks in chat: this show has none.
-  expect(screen.queryByRole('tab', { name: 'Shelves' })).toBeNull()
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Sold as' }), { target: { value: 'usual' } })
   await waitFor(() => expect(posts).toEqual([{ mode: 'listing' }, { mode: null }]))
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Sold as' })).toHaveValue('usual'))
-  expect(screen.getByRole('tab', { name: 'Shelves' })).toBeInTheDocument()
 })
 
 test('someone who cannot change it reads how the show sells', async () => {
@@ -352,8 +277,8 @@ test('a show that follows the shop says so', async () => {
   expect(await screen.findByTestId('show-mode')).toHaveTextContent('Sold as: One product per listing (the shop’s usual way)')
 })
 
-test('a link to the Shelves tab of a one-product show lands on Sales', async () => {
-  mountShow({ saleMode: 'listing', saleModeSet: true }, { path: '/app/shows/3?tab=shelves' })
+test("an old link to a show's Shelves tab lands on Sales", async () => {
+  mountShow({ saleMode: 'winners_pick', saleModeSet: true }, { path: '/app/shows/3?tab=shelves' })
   await screen.findByTestId('show-mode')
   expect(screen.queryByTestId('shelves')).toBeNull()
   expect(screen.getByRole('tab', { name: 'Sales' })).toHaveAttribute('aria-selected', 'true')

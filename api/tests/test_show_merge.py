@@ -612,6 +612,38 @@ def test_the_shows_selling_way_and_shelves_survive_the_fold(app, shop):
         ]
 
 
+def test_a_made_show_starts_with_the_shops_units_and_they_survive_the_fold(app, shop):
+    """The shop's shelving units are laid out before the show: the made show takes them, and
+    the laptop's recording keeps them, shelves and counts included, after the fold."""
+    from app.services import shelf_layouts
+
+    with app.app_context():
+        units = shelf_layouts.parse(
+            [{"letter": "C", "shelves": [[{"skuId": shop["red"], "quantity": 4}], [None]]}]
+        )
+        shelf_layouts.save_shop(shop["org"], units, version=0, user_id=None, acknowledged=None)
+        db.session.commit()
+    _quiet(app, shop)
+    live = _live(shop)
+    _order(shop, live, "kat.c", "Red bundle")
+    made = _made(app, shop, live)
+    rec = _laptop(app, shop, live, address=True)
+    _read(app, shop, live)
+    assert _shows_of(app, live) == [rec] and made != rec
+    with app.app_context():
+        layout = shelf_layouts.show_layout(db.session.get(Show, rec))
+        assert [
+            [(s["spot"], s["skuId"], s["quantity"]) for s in row]
+            for row in layout["units"][0]["shelves"]
+        ] == [[("C1", shop["red"], 4)], [("C2", None, None)]]
+        # The recording keeps them after the fold. The shop's other show on now took them too,
+        # when they were saved (every show on now uses the shop's shelves).
+        assert {(r.show_id, r.code, r.sku_id) for r in db.session.scalars(select(ShowShelf))} == {
+            (rec, "C1", shop["red"]),
+            (shop["show"], "C1", shop["red"]),
+        }
+
+
 def test_two_shows_with_no_laptop_chat_merge_into_the_oldest(app, shop):
     """Both laptops' data deleted (each kept as a show for Whatnot's sales): two shows with
     no chat. The owner's merge keeps the oldest and moves the other's sales and Orders."""

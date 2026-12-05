@@ -39,19 +39,21 @@ test('the shop has a usual way of selling; one show can differ, and go back', as
   const mode = page.getByRole('combobox', { name: 'Sold as' })
   await expect(mode).toHaveValue('usual')
   await expect(page.getByTestId('show-mode')).toContainText('The winner types a shelf spot in chat, like A5')
-  await expect(page.getByRole('tab', { name: 'Shelves' })).toBeVisible()
+  // Winners pick by shelf spot, and the shop has laid out none: the page says so (Shelves is its own page).
+  await expect(page.getByTestId('no-shelves')).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Shelves' })).toHaveCount(0)
 
   // This one show sells one product per listing: no shelf spots, and the laptop is told.
   await mode.selectOption('listing')
   await expect(page.getByTestId('show-mode')).toContainText('Each listing is one product.')
-  await expect(page.getByRole('tab', { name: 'Shelves' })).toHaveCount(0)
+  await expect(page.getByTestId('no-shelves')).toHaveCount(0)
   expect(await needs()).toEqual({ saleMode: 'listing', winnersFromWhatnot: false })
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Sold as' })).toHaveValue('listing')
 
   // Back to the shop's usual way.
   await page.getByRole('combobox', { name: 'Sold as' }).selectOption('usual')
-  await expect(page.getByRole('tab', { name: 'Shelves' })).toBeVisible()
+  await expect(page.getByTestId('no-shelves')).toBeVisible()
   expect(await needs()).toEqual({ saleMode: 'winners_pick', winnersFromWhatnot: false })
 
   // The owner changes the shop's usual way in Settings: the show follows, and both changes are in the log.
@@ -78,5 +80,5 @@ test('the shop has a usual way of selling; one show can differ, and go back', as
   await page.getByRole('link', { name: /show|\d{4}/ }).first().click()
   await expect(page.getByRole('combobox', { name: 'Sold as' })).toHaveValue('usual')
   await expect(page.getByRole('combobox', { name: 'Sold as' }).getByRole('option', { name: 'The shop’s usual way: One product per listing' })).toBeAttached()
-  await expect(page.getByRole('tab', { name: 'Shelves' })).toHaveCount(0)
+  await expect(page.getByTestId('no-shelves')).toHaveCount(0)
 })

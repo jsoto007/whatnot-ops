@@ -509,9 +509,13 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     ),
     "show.shelves": (
         "Laid out the shelves for a show",
+        lambda d, t: f"Laid out {d.get('spots', 0)} shelf spots for a show" + _copied(d),
+    ),
+    "shelves.saved": (
+        "Laid out the shop's shelves",
         lambda d, t: (
-            f"Laid out {d.get('spots', 0)} shelf spots for a show"
-            + (", copied from the last show" if d.get("copied") else "")
+            f"Laid out the shop's shelves: {d['units']} shelving units, "
+            f"{d.get('spots', 0)} spots with a product" + _copied(d) + _picks_changed(d)
         ),
     ),
     "device.created": ("Added a laptop", lambda d, t: f"Added laptop {_q(d['name'])}"),
@@ -648,6 +652,30 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     "ai.applied": ("Applied a suggestion", None),
 }
 UNKNOWN = "Made a change"
+
+
+def _picks_changed(d: dict) -> str:
+    """A save the person confirmed after being shown the spots it changes that winners may have
+    picked (a spot two winners typed is one; with a laptop's clock out, every changed spot)."""
+    n = int(d.get("picksChanged", 0))
+    if not n:
+        return ""
+    spots = "1 spot" if n == 1 else f"{n} spots"
+    return f", confirmed after being shown {spots} winners may have picked in a show on now"
+
+
+def _copied(d: dict) -> str:
+    """Where copied shelving units came from (services/shelf_layouts.py)."""
+    copied = d.get("copied")
+    if copied is True:
+        return ", copied from the last show"
+    if copied in ("shop", "show"):
+        came = int(d.get("came", 0))
+        units = "1 unit" if came == 1 else f"{came} units"
+        return f", adding {units} from " + (
+            "the shop's shelves" if copied == "shop" else "another show"
+        )
+    return ""
 
 
 def describe(action: str, details: dict | None, target: str = "") -> str:

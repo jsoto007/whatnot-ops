@@ -5,7 +5,7 @@ import { Icon } from './Icon'
  * A centred dialog for one short form (add an item). Escape, the scrim and the
  * close button all close it; focus moves in on open and back where it was on close.
  */
-export function Modal({ title, sub, onClose, children, footer }: { title: string; sub?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export function Modal({ title, sub, onClose, children, footer, className }: { title: string; sub?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; className?: string }) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -26,7 +26,7 @@ export function Modal({ title, sub, onClose, children, footer }: { title: string
   return (
     <div className="modal-layer">
       <div className="modal-scrim" onClick={onClose} aria-hidden="true" />
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={panel}>
+      <div className={className ? `modal ${className}` : 'modal'} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={panel}>
         <header className="modal-head">
           <div>
             <h3 id={titleId}>{title}</h3>

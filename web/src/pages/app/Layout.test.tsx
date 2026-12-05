@@ -46,8 +46,10 @@ test('shows every section the user may see, grouped, with icons', () => {
   expect(nav).toHaveTextContent('Operate')
   expect(nav).toHaveTextContent('Catalog')
   expect(nav).toHaveTextContent('Admin')
-  expect(nav.querySelectorAll('a').length).toBe(9)
-  expect(nav.querySelectorAll('svg').length).toBe(9)
+  // Shelves is its own page, under Catalog.
+  expect(nav.querySelectorAll('a').length).toBe(10)
+  expect(nav.querySelectorAll('svg').length).toBe(10)
+  expect(screen.getByRole('link', { name: 'Shelves' })).toHaveAttribute('href', '/app/shelves')
 })
 
 test('starts compact, with tooltips, and the toggle opens it and is remembered', () => {
@@ -71,7 +73,7 @@ test('the footer sits under the page, outside main, as its own landmark', () => 
   expect(screen.getByRole('main')).not.toContainElement(footer)
   expect(container.querySelector('.main-col > main.content + footer.site-footer')).toBe(footer)
   // The sidebar's own links are untouched: the footer adds none to the Sections nav.
-  expect(screen.getByRole('navigation', { name: 'Sections' }).querySelectorAll('a').length).toBe(9)
+  expect(screen.getByRole('navigation', { name: 'Sections' }).querySelectorAll('a').length).toBe(10)
 })
 
 test('starts open when that was saved', () => {

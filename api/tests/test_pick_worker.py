@@ -33,7 +33,16 @@ from app.models import (
     Sku,
     WhatnotShow,
 )
-from app.services import activity, catalog, picks, pipeline, sale_mode, shelves
+from app.services import (
+    activity,
+    catalog,
+    picks,
+    pipeline,
+    sale_chat,
+    sale_mode,
+    shelf_layouts,
+    shelves,
+)
 from tests import test_whatnot_orders as wo
 from tests.test_pipeline import level, run
 from tests.test_whatnot_orders import apply, order, read, set_mode
@@ -95,10 +104,31 @@ def stage(app, shop):
         with app.app_context():
             summary = picks.run(db.session.get(Show, shop["show"]))
             db.session.commit()
-            return summary
+        _every_spot_read_is_asked_about(app, shop["show"])
+        return summary
 
     return {**shop, "win": won, "say": say, "go": go, "end": end, "start": start,
             "blue": blue, "device": device}  # fmt: skip
+
+
+def _every_spot_read_is_asked_about(app, show_id):
+    """Whatever spot the worker read for a win, and whatever Review suggests from, is one a save
+    of the shop's shelves asks about first (shelf_layouts._typed): the Shelves page's question
+    covers everything the pick reader can read."""
+    with app.app_context():
+        ids = sale_chat.recordings_of(db.session.get(Show, show_id))
+        typed = shelf_layouts._typed(ids)
+        if typed is None:
+            return  # a clock hides who typed what: every spot is asked about
+        read: set[str] = set()
+        for item in db.session.scalars(select(ReviewItem).where(ReviewItem.sale_id.is_not(None))):
+            for found_ in ((item.proposal or {}).get("pick") or {}, item.resolution or {}):
+                read.update(found_.get("spots", []))
+                read.update(x["spot"] for x in [found_, *found_.get("extra", [])] if x.get("spot"))
+        standing = db.session.scalars(select(Sale).where(Sale.show_id.in_(ids))).all()
+        for said in shelves.said(list(standing)).values():
+            read.update(said["spots"])
+        assert read <= typed, (read, typed)
 
 
 def sales(app):
@@ -506,11 +536,12 @@ def test_a_line_naming_two_lots_is_not_guessed(app, stage):
 
 
 def test_a_show_with_no_shelf_layout_says_so(app, stage):
-    stage["win"]("ann_made_up", 1, minute=10)
-    stage["say"]("ann_made_up", "B4", 10.5)
+    # Cleared before the win, as a show would be laid out before it sells.
     with app.app_context():
         shelves.save(db.session.get(Show, stage["show"]), [])
         db.session.commit()
+    stage["win"]("ann_made_up", 1, minute=10)
+    stage["say"]("ann_made_up", "B4", 10.5)
     assert stage["go"]() == {"no_layout": 1, "changed": 1}
     assert found(app) == [{"state": "no_layout"}]
 

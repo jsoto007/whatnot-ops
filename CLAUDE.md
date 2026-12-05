@@ -359,12 +359,51 @@ commands.
   comes from the lot title (`rules.lot_label`); "Gift N" is
   `Sale.gift_count`, set only by a person; giveaways are "Gift" rows and
   count as items.
-- **Shelves** (`services/shelves.py`, `show_shelves`, the show's Shelves tab):
-  optional per-show layout, "B4" = shelf B spot 4 → a product, laid out by
-  people with `review.act`. Review only *suggests* the product on the spot a
-  winner typed in their own latest line after the win (never remembered as a
-  name); a person applies it. Its own table, so saving never moves
-  `Show.updated_at`.
+- **Shelves** (`services/shelves.py`, `show_shelves`): "B4" = shelf B spot 4 → a product.
+  Review only *suggests* the product on the spot a winner typed in their own latest line
+  after the win (never remembered as a name); a person applies it. Its own table, so saving
+  never moves `Show.updated_at`.
+- **Shelving units** (`services/shelf_layouts.py`; tables `shelf_layouts`, `shelf_units`,
+  `shelf_spots`; the Shelves page `/app/shelves`, its own menu item; Javier's calls
+  2026-12-04). **The shop has ONE layout** (`show_id` NULL, `/api/shelves`), laid out by
+  people with `review.act` (owners, managers), and every show uses it until a person changes
+  it. A show keeps a copy (what its picks read, and what is left once it is over): a new
+  winner's-pick show takes the shop's when it is made (`adopt`, from ingest and the made
+  show; never a show already over or a recording first uploaded 12 h late), a show switched
+  to winner's-pick takes it then (`catch_up`), the later half of a split recording still on now
+  takes it at the split (`follow`: its copy came from a show that is over), and **every save of the shop's reaches every
+  winner's-pick show on now** (`following`, `_reach`: started in the last 2 days, not over
+  by `showend`; one per Whatnot show). A show that is over keeps its last copy. Nobody lays
+  out one show apart from the shop: the show page has no Shelves tab, and
+  `GET /api/shows/<id>/shelves` is read only. Units are lettered (the letter is the unit's
+  name: moving a unit never changes a code); spots number on from the top shelf down, left
+  to right ("A7"), may be empty and may say how many were put there. Only `shelf_layouts`
+  writes a layout, and every write puts a show's spots that hold a product into
+  `show_shelves` in the same transaction: picks keep reading only that (`shelves.spots` /
+  `said`), and `shelves._sources` counts a show with units as laid out. A save names the
+  version it read (409 when stale). **Wins never refuse a save** (Javier's call 2026-12-04,
+  replacing "spots are fixed once a show has a win": shelves are laid out by an admin
+  "regardless of what people win"). A winner's pick is read after the show against the
+  layout as it is then, so a save that changes what a spot a winner typed names (product
+  changed, put on, taken off, or the spot gone or renumbered) is put to the person first: the
+  SERVER works out each show on now's new copy once (`_plan`), and when a typed spot changes
+  (`_moves`) it writes nothing and answers 409 with those picks (`PicksMoved`); the same save
+  sent with their keys in `acknowledged` (show, spot, from → to, or "gone") goes through, and
+  its audit row keeps those keys (`picks`), so what a typed spot named can be told afterwards. "Copy units…" is
+  a save and asks the same way. Typed = every spot a buyer of the show typed from
+  `picks.NEAR_WINDOW` before their first win on (`_typed`, a superset of what picks and Review
+  read: `tests/test_pick_worker.py` pins it); when the clocks cannot tell who typed what, every
+  spot whose product changes counts. The page never works this out itself. A product gone out of use stays on a spot a
+  winner of a show on now typed, in that show's copy, where the copy already held it
+  (`_kept`): the show still says what the winner saw. Picks themselves are unchanged: a
+  product out of use is never named or suggested (`shelves.spots`), a person decides. Copying goes only into
+  the shop's layout and never overwrites: a unit keeps its letter when free, else takes the
+  next one; a product no longer in use comes as an empty spot. Merges and splits carry the
+  units (`carry`). **The live board** (the Shelves page's "Full-screen board" while a
+  winner's-pick show is on now, `GET /api/shelves/board`, `shelf_layouts.board`): each spot's
+  count less the standing wins whose winner last typed it (`shelves.said`), with LOW (2 or
+  fewer), GONE and OVER; unconfirmed, read only, never moves stock; a clock that is out counts
+  nothing down.
 - **Whatnot shipments** (`services/shipments.py`, `POST /api/ingest/shipments`,
   `extension/src/shipments/`): after a show the host opens Seller Hub →
   Shipments, picks the show in Whatnot's show filter and presses "Send

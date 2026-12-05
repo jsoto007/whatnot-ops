@@ -23,6 +23,7 @@ from .routes.orders import bp as orders_bp
 from .routes.pair import bp as pair_bp
 from .routes.reports import bp as reports_bp
 from .routes.review import bp as review_bp
+from .routes.shelves import bp as shelves_bp
 from .routes.shipping import bp as shipping_bp
 from .routes.shows import bp as shows_bp
 from .routes.team import bp as team_bp
@@ -198,6 +199,7 @@ def create_app(config: Config | None = None) -> Flask:
     app.register_blueprint(devices_bp, url_prefix="/api/devices")
     app.register_blueprint(audit_bp, url_prefix="/api/audit")
     app.register_blueprint(shows_bp, url_prefix="/api/shows")
+    app.register_blueprint(shelves_bp, url_prefix="/api/shelves")
     app.register_blueprint(catalog_bp, url_prefix="/api")
     app.register_blueprint(review_bp, url_prefix="/api/review")
     app.register_blueprint(orders_bp, url_prefix="/api/orders")
