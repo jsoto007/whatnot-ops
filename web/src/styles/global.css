@@ -198,6 +198,12 @@ code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background
 }
 .page-head h2 { margin: 0; }
 .page-head .sub { color: var(--text-muted); font-size: 14px; margin-top: 2px; }
+/* The show's head runs to five lines. Its buttons keep the top right, level with the date, while
+   the text beside them has 540px: a long Whatnot title (~520px) and the "Started…" line each stay
+   one line, and the help under "Sold as" takes a line of its own. Any narrower and the buttons
+   drop under the text instead of squeezing every line in two. */
+.show-head { align-items: flex-start; }
+.show-head > :first-child { flex: 1 1 540px; min-width: 0; }
 .product-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .product-head h2, .product-head h3 { margin: 0; }
 
@@ -1105,9 +1111,11 @@ body.sheet-open, body.modal-open { overflow: hidden; }
 .orders .tabs button { min-height: calc(var(--control-row) - 6px); transition: background var(--motion), box-shadow var(--motion), var(--motion-press); }
 .orders .search { min-height: var(--control-row); }
 .orders .show-select { min-height: var(--control-lg); }
-/* The head wraps (title, its line, the show menu, Print): a rounded rectangle concentric with its
-   44px buttons 10px in, instead of a stretched pill. On one line (64px) it is still a capsule. */
-@media (min-width: 901px) { .orders .page-head { border-radius: calc(var(--capsule-lg) + 10px); } }
+/* A head that wraps (Orders: title, its line, the show menu, Print; a show: its title, two lines,
+   the selling way, its buttons) is a rounded rectangle concentric with its 44px buttons 10px in,
+   instead of a stretched pill: a 999px corner on the show's 200px head cut into the title and the
+   first button. On one line (64px) the same corner is still a capsule. */
+@media (min-width: 901px) { .orders .page-head, .show-head { border-radius: calc(var(--capsule-lg) + 10px); } }
 /* The action on every row is tinted, so the head's one blue button stands out. */
 .orders .btn.tinted { background: var(--btn-tint); color: var(--btn-tint-ink); }
 .orders .btn.tinted:hover { background: var(--btn-tint-hover); color: var(--btn-tint-ink); }
