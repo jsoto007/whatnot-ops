@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.db import db
 from app.models import AuditLog, Organization, Show, ShowShelf, Sku
-from app.services import activity, catalog, ingest, shelf_layouts, shelves
+from app.services import activity, catalog, ingest, sale_chat, shelf_layouts, shelves
 from tests.test_pick_chat import won
 from tests.test_pipeline import run
 from tests.test_query_counts import count_statements, measure  # noqa: F401 (a fixture)
@@ -36,8 +36,8 @@ def _grid(layout):
     }
 
 
-def _put_shop(client, h, units, version):
-    return client.put("/api/shelves", json={"version": version, "units": units}, headers=h)
+def _put_shop(client, h, units, version, **more):
+    return client.put("/api/shelves", json={"version": version, "units": units, **more}, headers=h)
 
 
 def _lay(app, show, units):
@@ -54,12 +54,16 @@ def _show_layout(client, show):
     return client.get(f"/api/shows/{show}/shelves").get_json()["layout"]
 
 
-def _last_words(app, action):
+def _last_entry(app, action):
     with app.app_context():
-        entry = db.session.scalars(
+        return db.session.scalars(
             select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id.desc())
         ).first()
-        return activity.describe(entry.action, entry.details)
+
+
+def _last_words(app, action):
+    entry = _last_entry(app, action)
+    return activity.describe(entry.action, entry.details)
 
 
 # ---------- the shop's own layout ----------
@@ -72,7 +76,7 @@ def test_the_shop_lays_out_its_units_and_numbers_run_down_the_shelves(app, clien
         "layout": {"version": 0, "units": []},
         "hasWins": False,
         "liveWithWins": [],
-        "typedSpots": [],
+        "onNow": [],
     }
     units = [
         {
@@ -458,23 +462,64 @@ def _save(client, h, top, rest=([None],), more=()):
     return _put_shop(client, h, [{"letter": "A", "shelves": [top, *rest]}, *more], version)
 
 
-def test_a_show_on_now_takes_every_save_whatever_its_winners_typed(app, client, world, sign_in):
-    """Javier's call, 2026-12-04: shelves are laid out by an admin regardless of what people
-    win. The page asks first; the server refuses nothing for it."""
+def _asked(r):
+    """(spot, product before, product after, spot gone) for each pick a save would change."""
+    return [(m["code"], m["was"], m["now"], m["gone"]) for m in r.get_json()["picksMoved"]]
+
+
+def _keys(r):
+    return [m["key"] for m in r.get_json()["picksMoved"]]
+
+
+def _saved_count(app):
+    with app.app_context():
+        return len(
+            db.session.scalars(select(AuditLog).where(AuditLog.action == "shelves.saved")).all()
+        )
+
+
+def test_a_save_that_changes_a_winners_pick_asks_first_then_saves(app, client, world, sign_in):
+    """Javier's calls, 2026-12-04: shelves are laid out by an admin regardless of what people
+    win, and the page warns, then saves. A save that changes what a spot a winner typed names
+    is answered with those picks and writes nothing; sent again naming them, it saves."""
     p = _products(app, world, "BLU")
     h = sign_in(world["org"], "manager")
     show = _on_air_with_picks(app, client, world, h, p)
-    # What the page asks about: the spots a winner typed after their win, never a viewer's.
-    got = client.get(f"/api/shows/{show}/shelves").get_json()
-    assert (got["hasWins"], got["typedSpots"]) == (True, ["A1", "A3"])
+    with app.app_context():
+        red = shelf_layouts._name(db.session.get(Sku, p["RED"]))
+    # The page's note: a show on now has wins. Which picks a save changes is the save's answer.
     shop = client.get("/api/shelves").get_json()
-    assert (shop["hasWins"], shop["typedSpots"]) == (True, ["A1", "A3"])
-    assert len(shop["liveWithWins"]) == 1
+    assert (shop["hasWins"], len(shop["liveWithWins"]), "typedSpots" in shop) == (True, 1, False)
+    # The show page (read only) lists the spots its winners typed, never a viewer's.
+    assert client.get(f"/api/shows/{show}/shelves").get_json()["typedSpots"] == ["A1", "A3"]
+    before, saves = _grid(_show_layout(client, show)), _saved_count(app)
     blu = {"skuId": p["BLU"]}
-    # A typed spot's product changes, a spot comes on the top shelf (numbers shift), a shelf
-    # goes: all saved, and the show on now has it at once.
-    r = _save(client, h, [blu, {"skuId": p["RED"]}, None, None, None], rest=())
+    # The typed A1 changes product, a spot comes on the top shelf (numbers shift: the typed A3
+    # stays empty), a shelf goes.
+    units = [{"letter": "A", "shelves": [[blu, {"skuId": p["RED"]}, None, None, None]]}]
+    r = _put_shop(client, h, units, 1)
+    assert r.status_code == 409
+    assert _asked(r) == [("A1", red, "Blu bundle", False)]
+    assert r.get_json()["unknownTyped"] is False
+    assert r.get_json()["picksMoved"][0]["show"]
+    # Nothing was written: not the shop's layout, not the show's, no log line.
+    assert client.get("/api/shelves").get_json()["layout"]["version"] == 1
+    assert _grid(_show_layout(client, show)) == before
+    assert _saved_count(app) == saves
+    # Naming another change (A1 to something else) is not this one: asked again.
+    other = f"{show}:A1:{p['RED']}>{p['RED']}"
+    assert _put_shop(client, h, units, 1, acknowledged=[other]).status_code == 409
+    # Naming the picks it showed: saved, and the show on now has it at once.
+    shown = _keys(r)
+    r = _put_shop(client, h, units, 1, acknowledged=shown)
     assert r.status_code == 200, r.get_json()
+    # The log keeps which pick changed and from which product to which (a dispute can tell what
+    # the winner's typed spot named), not only how many.
+    assert (
+        _last_entry(app, "shelves.saved").details["picks"]
+        == [f"{show}:A1:{p['RED']}>{p['BLU']}"]
+        == shown
+    )
     assert _grid(_show_layout(client, show))["A"] == [
         [
             ("A1", "BLU", None),
@@ -487,17 +532,177 @@ def test_a_show_on_now_takes_every_save_whatever_its_winners_typed(app, client, 
     with app.app_context():
         spots = shelves.spots(db.session.get(Show, show))
     assert {code: sku_id for code, (sku_id, _) in spots.items()} == {"A1": p["BLU"], "A2": p["RED"]}
-    # A unit goes away, spot lines lay the show out: saved as well.
-    assert _save(client, h, [None], more=[{"letter": "B", "shelves": [[blu]]}]).status_code == 200
-    with app.app_context():
-        shelves.save(db.session.get(Show, show), [("A1", "RED")])
-        db.session.commit()
-    # Once the show is over it keeps what it ended with.
+    assert _last_words(app, "shelves.saved").endswith(
+        ", changing what 1 winner picked in a show on now"
+    )
+    # A spot only a viewer typed (A2) changes no pick: saved at once.
+    units = [{"letter": "A", "shelves": [[blu, None, None, None, None]]}]
+    assert _put_shop(client, h, units, 2).status_code == 200
+    assert not _last_words(app, "shelves.saved").endswith("in a show on now")
+    # Taking the typed A1 away with its unit asks too, and says the spot goes. Having seen
+    # "A1: Blu bundle → empty" is not having seen "A1 goes away".
+    only_b = [{"letter": "B", "shelves": [[blu]]}]
+    r = _put_shop(client, h, only_b, 3)
+    assert _asked(r) == [("A1", "Blu bundle", None, True)]
+    emptied = f"{show}:A1:{p['BLU']}>0"
+    assert _put_shop(client, h, only_b, 3, acknowledged=[emptied]).status_code == 409
+    assert _put_shop(client, h, only_b, 3, acknowledged=_keys(r)).status_code == 200
+    # Once the show is over it keeps what it ended with, and nothing asks.
     _over(app, show)
     ended = _grid(_show_layout(client, show))
     assert _save(client, h, [blu]).status_code == 200
     assert _grid(_show_layout(client, show)) == ended
     assert client.get("/api/shelves").get_json()["hasWins"] is False
+
+
+def test_the_question_tells_two_skus_of_one_product_apart(app, client, world, sign_in):
+    """One product's two SKUs with no names of their own read the same: the question adds
+    each one's code, so the person sees that the pick changes."""
+    h = sign_in(world["org"], "manager")
+    with app.app_context():
+        kit = catalog.create_product(
+            world["org"], "Lip kit", skus=[{"code": "LK1"}, {"code": "LK2"}]
+        )
+        one, two = (s.id for s in kit.skus)
+        db.session.commit()
+    top = [{"skuId": one}, {"skuId": world["red"]}]
+    assert _put_shop(client, h, [{"letter": "A", "shelves": [top]}], 0).status_code == 200
+    show = _new_recording(app, world, "lip")
+    say_at(app, show, [(0, *won("lani808", 11)), (1, "lani808", "a1"), (2, *won("kat.c", 12))])
+    say_at(app, show, [(3, "kat.c", "A2")])
+    run(app, show)
+    with app.app_context():
+        red = shelf_layouts._name(db.session.get(Sku, world["red"]))
+    r = _put_shop(client, h, [{"letter": "A", "shelves": [[{"skuId": two}, {"skuId": one}]]}], 1)
+    assert r.status_code == 409
+    # Same name: told apart by code. Different names: the names alone.
+    assert _asked(r) == [
+        ("A1", "Lip kit (LK1)", "Lip kit (LK2)", False),
+        ("A2", red, "Lip kit", False),
+    ]
+
+
+def test_when_a_clock_hides_who_typed_what_every_change_asks(
+    app, client, world, sign_in, monkeypatch
+):
+    """A laptop whose clock is out hands a line to the wrong win: then every spot whose product
+    changes is asked about, a product put on an empty spot nobody seemed to type included."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    show = _on_air_with_picks(app, client, world, h, p)
+    monkeypatch.setattr(sale_chat, "unsafe", lambda shows: {s.id for s in shows})
+    assert client.get(f"/api/shows/{show}/shelves").get_json()["typedSpots"] is None
+    top = [{"skuId": p["RED"], "quantity": 2}, {"skuId": p["BLU"]}, None, {"skuId": p["BLU"]}]
+    r = _save(client, h, top)
+    assert r.status_code == 409
+    assert _asked(r) == [("A4", None, "Blu bundle", False)]
+    assert r.get_json()["unknownTyped"] is True
+    version = client.get("/api/shelves").get_json()["layout"]["version"]
+    units = [{"letter": "A", "shelves": [top, [None]]}]
+    assert _put_shop(client, h, units, version, acknowledged=_keys(r)).status_code == 200
+
+
+def test_the_save_reads_chat_as_it_stands_and_a_line_just_before_a_win(app, client, world, sign_in):
+    """What a save asks about is worked out when it saves, not when the page was opened, and
+    takes in what a pick reads: a buyer's line up to picks.NEAR_WINDOW before their win."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    show = _on_air_with_picks(app, client, world, h, p)
+    version = client.get("/api/shelves").get_json()["layout"]["version"]
+    # After the page was read: a winner types A2; a new buyer types A4 fifteen seconds before
+    # their win was recorded; another typed A5 three minutes before theirs (no pick reads it).
+    say_at(
+        app,
+        show,
+        [
+            (5, "kat.c", "a2 now"),
+            (6, "mo.k", "A4"),
+            (6.25, *won("mo.k", 13)),
+            (7, "zed_9", "A5"),
+            (10, *won("zed_9", 14)),
+        ],
+    )
+    run(app, show)
+    top = [{"skuId": p["RED"], "quantity": 2}, {"skuId": p["RED"]}, None, {"skuId": p["BLU"]}]
+    units = [{"letter": "A", "shelves": [top, [{"skuId": p["BLU"]}]]}]
+    r = _put_shop(client, h, units, version)
+    assert r.status_code == 409
+    assert [m["code"] for m in r.get_json()["picksMoved"]] == ["A2", "A4"]
+
+
+def test_copying_units_asks_first_when_it_fills_a_spot_a_winner_typed(app, client, world, sign_in):
+    """Copying units into the shop's layout is a save of it: the same question, the same way
+    through ("Copy anyway")."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    show = _on_air_with_picks(app, client, world, h, p)
+    say_at(app, show, [(5, "lani808", "B2")])  # a spot the shop has no unit for yet
+    body = {"from": "shop", "letters": ["A"], "products": True}
+    r = _copy(client, h, **body)
+    assert r.status_code == 409
+    assert _asked(r) == [("B2", None, "Blu bundle", False)]
+    assert set(_grid(_show_layout(client, show))) == {"A"}  # nothing written
+    r = _copy(client, h, **body, acknowledged=_keys(r))
+    assert r.status_code == 200, r.get_json()
+    assert _grid(_show_layout(client, show))["B"][0][:2] == [("B1", "RED", 2), ("B2", "BLU", None)]
+    assert _last_words(app, "shelves.saved").endswith(
+        ", changing what 1 winner picked in a show on now"
+    )
+
+
+def _boards(client):
+    return client.get("/api/shelves/board").get_json()["boards"]
+
+
+def test_the_board_counts_each_spot_down_as_winners_type_it(app, client, world, sign_in):
+    """Javier's call, 2026-12-04: during the show each spot says how many are left, the count put
+    there less the wins whose winner typed it. Everyone reads it; nothing on it moves stock."""
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    assert _boards(client) == []  # no show on now
+    show = _on_air_with_picks(app, client, world, h, p)
+    sign_in(world["org"], "fulfillment")
+    assert (
+        client.get("/api/shelves").get_json()["onNow"]
+        == client.get("/api/shelves").get_json()["liveWithWins"]
+    )
+    (board,) = _boards(client)
+    assert (board["showId"], board["unread"]) == (show, False)
+    # A1 (two put there) was typed by its winner, A3 (empty) by another; the viewer's A2 is not.
+    assert board["picked"] == {"A1": 1, "A3": 1}
+    assert _grid(board["layout"])["A"][0][0] == ("A1", "RED", 2)
+    with app.app_context():
+        before = shelves.spots(db.session.get(Show, show))
+    # A winner who changes their mind counts once, at the spot they named last.
+    say_at(app, show, [(5, "kat.c", "actually A1")])
+    assert _boards(client)[0]["picked"] == {"A1": 2}
+    with app.app_context():
+        assert shelves.spots(db.session.get(Show, show)) == before
+    # Once the show is over there is no board for it.
+    _over(app, show)
+    assert _boards(client) == []
+
+
+def test_the_board_counts_nothing_down_when_a_clock_hides_who_typed_what(
+    app, client, world, sign_in, monkeypatch
+):
+    p = _products(app, world, "BLU")
+    h = sign_in(world["org"], "manager")
+    _on_air_with_picks(app, client, world, h, p)
+    monkeypatch.setattr(sale_chat, "unsafe", lambda shows: {s.id for s in shows})
+    (board,) = _boards(client)
+    assert (board["unread"], board["picked"]) == (True, {})
+
+
+def test_what_was_shown_must_be_a_short_list_of_words(app, client, world, sign_in):
+    h = sign_in(world["org"], "manager")
+    units = [{"letter": "A", "shelves": [[None]]}]
+    for bad in ("A1", [1], ["x" * 65], ["k"] * 2001):
+        r = _put_shop(client, h, units, 0, acknowledged=bad)
+        assert (r.status_code, r.get_json()["error"]) == (
+            400,
+            "Send the picks you were shown as a list.",
+        )
 
 
 def test_a_typed_spot_keeps_a_product_gone_out_of_use(app, client, world, sign_in):
@@ -575,7 +780,7 @@ def test_a_show_with_wins_costs_the_same_for_many_wins(
     top = [{"skuId": p["RED"]}, {"skuId": p["BLU"]}, None]
     assert _put_shop(client, h, [{"letter": "A", "shelves": [top]}], 0).status_code == 200
     show = _new_recording(app, world, "many-wins")
-    urls = (f"/api/shows/{show}/shelves", "/api/shelves")
+    urls = (f"/api/shows/{show}/shelves", "/api/shelves", "/api/shelves/board")
 
     def wins(first, n):
         lines = []
@@ -584,12 +789,20 @@ def test_a_show_with_wins_costs_the_same_for_many_wins(
         say_at(app, show, lines)
         run(app, show)
 
+    def save():
+        """A save that changes no pick: what it asks about is worked out all the same."""
+        version = client.get(urls[1]).get_json()["layout"]["version"]
+        with count_statements() as n:
+            r = _put_shop(client, h, [{"letter": "A", "shelves": [top]}], version)
+        assert r.status_code == 200, r.get_json()
+        return n.count
+
     wins(0, 1)
-    few = [measure(client, count_statements, u) for u in urls]
+    save()  # warm
+    few = [*(measure(client, count_statements, u) for u in urls), save()]
     wins(1, 8)
     assert client.get(urls[0]).get_json()["typedSpots"] == ["A1", "A2", "A3"]
-    assert client.get(urls[1]).get_json()["typedSpots"] == ["A1", "A2", "A3"]
-    many = [measure(client, count_statements, u) for u in urls]
+    many = [*(measure(client, count_statements, u) for u in urls), save()]
     assert many == few, (few, many)
 
 

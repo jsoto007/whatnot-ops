@@ -114,6 +114,18 @@
   --shelf-amber-line: rgba(255, 197, 107, 0.5);
   --shelf-amber-line-soft: rgba(255, 197, 107, 0.45);
   --shelf-danger-line: rgba(255, 154, 144, 0.5);
+  /* The live board's tags (the approved LiveBoard frame). */
+  --shelf-live: #ff6b5e; /* the LIVE dot */
+  --shelf-live-fill: rgba(255, 107, 94, 0.16);
+  --shelf-over: #ff8a3d; /* more picked than were put there */
+  --shelf-over-ink: #ffb07a;
+  --shelf-over-fill: rgba(255, 138, 61, 0.14);
+  --shelf-over-chip: rgba(255, 138, 61, 0.16);
+  --shelf-over-tag-ink: #1b0d00;
+  --shelf-amber-tag-ink: #1b1200;
+  --shelf-amber-line-strong: rgba(255, 197, 107, 0.6);
+  --shelf-gone-line: rgba(169, 193, 232, 0.5);
+  --shelf-line-hush: rgba(111, 168, 255, 0.28); /* an empty spot on the board */
 
   --radius-s: 10px;
   --radius-m: 16px;

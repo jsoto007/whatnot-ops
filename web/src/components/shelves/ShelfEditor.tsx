@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, apiGet, type Product } from '../../lib/api'
 import { plural } from '../../lib/format'
@@ -17,17 +17,20 @@ import {
   fetchShopShelves,
   nextLetter,
   payload,
-  picksMoved,
+  onNowWords,
+  picksAsked,
   spotCount,
   stockWords,
   type Cell,
   type DraftUnit,
-  type PickMove,
+  type PicksAsked,
   type ShelfLayout,
   type ShopShelves,
 } from '../../lib/shelves'
 import { Modal } from '../Modal'
+import { PicksMoved } from './PicksMoved'
 import { CopyUnits } from './CopyUnits'
+import { ShelfBoard } from './ShelfBoard'
 import '../../styles/shelves.css'
 
 type Pos = { u: number; s: number; i: number }
@@ -44,8 +47,8 @@ const skuTitle = (s: { productName: string; name: string }) => `${s.productName}
  * cabinets stand side by side, each a stack of shelves whose spots number on from the top shelf
  * down. Edits stay on screen until "Save shelves"; a save names the version it read (409 when
  * someone saved in between). Shelves always save, wins or not (Javier's call, 2026-12-04); when a
- * save would re-point a winner's pick in a show on now (`picksMoved`), the page names those picks
- * first and the person saves anyway or goes back.
+ * save would change a winner's pick in a show on now, the server writes nothing and lists those
+ * picks (`picksAsked`), and the person saves anyway (sending them back) or goes back.
  */
 export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const qc = useQueryClient()
@@ -60,14 +63,16 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const [dragging, setDragging] = useState<number | null>(null)
   const [dropAt, setDropAt] = useState<number | null>(null)
   const [refocus, setRefocus] = useState<string | null>(null)
-  const [asking, setAsking] = useState<PickMove[] | null>(null)
+  const [asking, setAsking] = useState<PicksAsked | null>(null)
+  // The live board, full screen over the page (?board=1, so a reload keeps it open).
+  const [params, setParams] = useSearchParams()
+  const boardOpen = params.get('board') === '1'
   const board = useRef<HTMLElement>(null)
 
   const layout = read.data?.layout
   const wins = read.data?.hasWins ?? false
   const live = read.data?.liveWithWins ?? []
-  // null (not []) when a laptop's clock cannot tell who typed what: every spot that held a product counts.
-  const typed = read.data ? read.data.typedSpots : []
+  const onNow = read.data?.onNow ?? []
   const units = useMemo(() => draft?.units ?? (layout ? draftOf(layout) : []), [draft, layout])
   const skus = useMemo<PickableSku[]>(
     () => (products.data?.products ?? []).flatMap((p) => p.skus.map((s) => ({ ...s, productName: p.name, active: s.active !== false && p.active }))),
@@ -91,7 +96,9 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   }
 
   const save = useMutation({
-    mutationFn: (d: { base: number; units: DraftUnit[] }) => api<{ layout: ShelfLayout }>('PUT', '/api/shelves', { version: d.base, units: payload(d.units) }),
+    // `acknowledged`: the picks the person was shown and saved anyway; none at first.
+    mutationFn: (d: { base: number; units: DraftUnit[]; acknowledged?: string[] }) =>
+      api<{ layout: ShelfLayout }>('PUT', '/api/shelves', { version: d.base, units: payload(d.units), acknowledged: d.acknowledged ?? [] }),
     onSuccess: (r) => {
       qc.setQueryData<ShopShelves>(SHELVES_KEY, (old) => (old ? { ...old, layout: r.layout } : old))
       setDraft(null)
@@ -102,6 +109,12 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
       void invalidateShelves(qc)
     },
     onError: async (e, d) => {
+      // The save changes winners' picks: nothing was written, the person is asked.
+      const asked = picksAsked(e)
+      if (asked) {
+        setAsking(asked)
+        return
+      }
       if (e instanceof ApiError && e.status === 409) {
         // Someone saved in between: this screen's edits go only when the person asks.
         const fresh = await qc.fetchQuery({ queryKey: SHELVES_KEY, queryFn: fetchShopShelves }).catch(() => null)
@@ -113,13 +126,10 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   })
 
   const dirty = draft !== null
-  // A save that would re-point a winner's pick in a show on now is named first (Javier's call,
-  // 2026-12-04: warn, then save); any other save goes at once.
+  // Every save goes to the server, which says first if it changes a winner's pick (Javier's call,
+  // 2026-12-04: warn, then save).
   const trySave = () => {
-    if (!draft || !layout) return
-    const moved = wins ? picksMoved(layout, draft.units, typed) : []
-    if (moved.length) setAsking(moved)
-    else save.mutate(draft)
+    if (draft) save.mutate({ base: draft.base, units: draft.units })
   }
   const discard = () => {
     setDraft(null)
@@ -141,6 +151,12 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
           <span className={'bp-chip' + (dirty ? ' unsaved' : '')} data-testid="shelf-version">
             {dirty ? 'NOT SAVED' : `SAVED · V${layout.version}`}
           </span>
+          {onNow.length > 0 && (
+            <button type="button" className="bp-btn" onClick={() => setParams({ board: '1' })}>
+              <FullScreenIcon />
+              Full-screen board
+            </button>
+          )}
           {canEdit && dirty && (
             <button type="button" className="bp-btn" onClick={discard} disabled={save.isPending}>
               Discard changes
@@ -405,12 +421,14 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
         />
       )}
 
+      {boardOpen && <ShelfBoard onExit={() => setParams({})} />}
+
       {asking && (
         <Modal
           title="Change what winners picked?"
           sub={
             <>
-              {names || 'A show on now'} {many ? 'are' : 'is'} on now. Winners&apos; picks are read against these shelves after the show, so saving changes {asking.length === 1 ? 'this pick' : 'these picks'}:
+              {onNowWords(asking)}. Winners&apos; picks are read against these shelves after the show, so saving changes {asking.picksMoved.length === 1 ? 'this pick' : 'these picks'}:
             </>
           }
           onClose={() => setAsking(null)}
@@ -425,7 +443,8 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
                 className="bp-btn primary"
                 onClick={() => {
                   setAsking(null)
-                  if (draft) save.mutate(draft)
+                  // Only what was shown: a save that changes anything else is asked about again.
+                  if (draft) save.mutate({ base: draft.base, units: draft.units, acknowledged: asking.picksMoved.map((m) => m.key) })
                 }}
               >
                 Save anyway
@@ -433,21 +452,8 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
             </>
           }
         >
-          <div className="bp-dialog-body" data-testid="picks-moved">
-            <ul className="bp-moves">
-              {asking.map((m) => (
-                <li key={m.code}>
-                  <code>{m.code}</code>
-                  <span>
-                    {m.was ?? 'Empty'} <span aria-hidden="true">→</span> <span className="sr-only">becomes</span> {m.now ?? (m.gone ? 'no spot (it goes away)' : 'empty')}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="bp-hint">
-              {typed === null ? "A laptop's clock can't tell who typed what, so this lists every spot with a product that changes. " : 'A winner typed each of these after their win. '}
-              After the show, each of these picks reads what its spot holds then.
-            </p>
+          <div className="bp-dialog-body">
+            <PicksMoved asked={asking} />
           </div>
         </Modal>
       )}
@@ -717,6 +723,14 @@ function PlusIcon({ size }: { size: number }) {
     </svg>
   )
 }
+function FullScreenIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+    </svg>
+  )
+}
+
 function GripIcon() {
   return (
     <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">

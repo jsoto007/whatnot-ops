@@ -515,7 +515,7 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
         "Laid out the shop's shelves",
         lambda d, t: (
             f"Laid out the shop's shelves: {d['units']} shelving units, "
-            f"{d.get('spots', 0)} spots with a product" + _copied(d)
+            f"{d.get('spots', 0)} spots with a product" + _copied(d) + _picks_changed(d)
         ),
     ),
     "device.created": ("Added a laptop", lambda d, t: f"Added laptop {_q(d['name'])}"),
@@ -652,6 +652,14 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     "ai.applied": ("Applied a suggestion", None),
 }
 UNKNOWN = "Made a change"
+
+
+def _picks_changed(d: dict) -> str:
+    """A save the person confirmed after being shown the winners' picks it changes."""
+    n = int(d.get("picksChanged", 0))
+    if not n:
+        return ""
+    return f", changing what {'1 winner' if n == 1 else f'{n} winners'} picked in a show on now"
 
 
 def _copied(d: dict) -> str:

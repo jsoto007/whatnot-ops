@@ -9,7 +9,7 @@ The shop has ONE layout, laid out on the Shelves page, and every show uses it un
 changes it (Javier's call, 2026-12-04, replacing "each show its own copy"). A show still keeps a
 copy of its own, because what its winners typed must keep naming what it named once the show is
 over: a new winner's-pick show takes the shop's when it is made (`adopt`), and each save of the
-shop's reaches every show that is not over yet (`following`, `_reach`). A show that is over keeps
+shop's reaches every show that is not over yet (`following`, `_plan`). A show that is over keeps
 the layout it ended with. A show's copy is written to every recording of the same Whatnot show and
 read from the recording `shelves._sources` names. Nobody lays out one show apart from the shop.
 
@@ -19,11 +19,14 @@ a typed "B4" into a pick are unchanged.
 
 The shop's layout always saves, wins or not (Javier's call, 2026-12-04: "shelves can be created
 or edited by an admin regardless of what people win"). A show on now takes every save, and its
-winners' picks are read against the layout it has when they are read, after the show. So the
-Shelves page asks first (`live_picks`: the spots winners typed in the shows on now) before a save
-changes what such a spot holds; the server refuses nothing for it. One thing a save never does to
-a show on now: empty a spot a winner typed only because its product went out of use (`_for_shows`
-keeps it there, so the pick still names what the winner saw).
+winners' picks are read against the layout it has when they are read, after the show. So a save
+that changes what a spot a winner typed would name is first put to the person ("warn, then save",
+his call the same day): the save works out what each show on now would take (`_plan`), and when
+that changes a typed spot (`_moves`) it writes nothing and answers with those picks
+(`PicksMoved`, 409). The same save sent again naming them (`acknowledged`) goes through. It is a
+question, never a lock. One thing a save never does to a show on now: empty a spot a winner typed
+only because its product went out of use (`_kept` keeps it there, so the pick still names what the
+winner saw).
 
 Every save is all or nothing and carries the version it was made from: a save from an older
 reading is refused (409), never lost.
@@ -31,7 +34,7 @@ reading is refused (409), never lost.
 
 import logging
 import string
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -40,7 +43,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 
 from ..db import db
-from ..models import ParsedEvent, Sale, ShelfLayout, ShelfSpot, ShelfUnit, Show, ShowShelf, Sku
+from ..models import (
+    ChatMessage,
+    ParsedEvent,
+    Sale,
+    ShelfLayout,
+    ShelfSpot,
+    ShelfUnit,
+    Show,
+    ShowShelf,
+    Sku,
+)
 from . import sale_chat, shelves
 from .shelves import ShelfError
 
@@ -56,6 +69,20 @@ STALE = "Someone else changed these shelves since you opened them. Reload them a
 
 class Stale(ShelfError):
     status = 409
+
+
+MOVES = "This changes what winners picked. Look at those picks, then save again to go ahead."
+
+
+class PicksMoved(ShelfError):
+    """A save that changes what a spot a winner typed would name, in a show on now, sent without
+    naming those picks: nothing is written. `payload` lists them for the page (`_asking`)."""
+
+    status = 409
+
+    def __init__(self, payload: dict):
+        super().__init__(MOVES)
+        self.payload = payload
 
 
 @dataclass(frozen=True)
@@ -284,23 +311,62 @@ def has_wins(show: Show) -> bool:
 
 
 def _typed(ids: list[int]) -> set[str] | None:
-    """Every spot a winner typed in chat after their win, in any recording of the show. None
-    when that cannot be told: a laptop clock that would hand a line to the wrong win
-    (`sale_chat.unsafe`)."""
+    """Every spot a buyer of the show typed in chat, in any recording of it, from a little before
+    their first win on (`_picks_from`). That holds all a pick reads (`picks._final`: a buyer's own
+    line up to `picks.NEAR_WINDOW` before a win) and all Review suggests from (`shelves.said`: the
+    winner's own line after the win), and more (chatter a pick sets aside, a line about a later
+    win): counting too much only asks once too often. A buyer is told by `sale_chat._handle`, which
+    takes in the pick worker's plain lower-case match. None when who typed what cannot be told: a
+    laptop clock that would hand a line to the wrong win (`sale_chat.unsafe`)."""
     shows = db.session.scalars(select(Show).where(Show.id.in_(ids))).all()
     if sale_chat.unsafe(list(shows)):
         return None
-    sales = db.session.scalars(
+    since: dict[str, datetime | None] = {}  # buyer → from when their lines count (None: all)
+    for sale in db.session.scalars(
         select(Sale)
-        .where(Sale.show_id.in_(ids))
+        .where(Sale.show_id.in_(ids), Sale.buyer_username.is_not(None))
         .options(selectinload(Sale.event).selectinload(ParsedEvent.message))
-    ).all()
+    ):
+        buyer = sale_chat._handle(sale.buyer_username)
+        if not buyer:
+            continue
+        start = _picks_from(sale)
+        was = since.get(buyer, start)
+        since[buyer] = None if start is None or was is None else min(start, was)
+    if not since:
+        return set()
+    query = select(ChatMessage.username, ChatMessage.body, ChatMessage.captured_at).where(
+        ChatMessage.show_id.in_(ids),
+        ChatMessage.username.is_not(None),
+        # Only a line holding a letter then a digit can name a spot (`shelves.typed`).
+        ChatMessage.body.op("~")("[A-Za-z][0-9]"),
+    )
+    if None not in since.values():
+        query = query.where(ChatMessage.captured_at >= min(since.values()))
     out: set[str] = set()
-    for lines in sale_chat.around(list(sales), limit=None).values():
-        for line in lines:
-            if line["role"] == "buyer" and line["after"]:
-                out.update(shelves.typed(line["body"]))
+    for username, body, at in db.session.execute(query):
+        buyer = sale_chat._handle(username)
+        if buyer in since and (since[buyer] is None or at >= since[buyer]):
+            out.update(shelves.typed(body))
     return out
+
+
+def _picks_from(sale: Sale) -> datetime | None:
+    """The earliest a line can be read as this win's pick: `sale_chat.picks_from` as if every
+    laptop clock were in step (the earlier of the win line and the order less ORDER_LAG), less
+    the pick worker's NEAR_WINDOW. None when the win cannot be placed in time."""
+    from . import picks
+
+    line = sale.event.message if sale.event is not None else None
+    times = [
+        t
+        for t in (
+            line.captured_at if line is not None else None,
+            sale.ordered_at - sale_chat.ORDER_LAG if sale.ordered_at is not None else None,
+        )
+        if t is not None
+    ]
+    return min(times) - picks.NEAR_WINDOW if times else None
 
 
 def typed_spots(show: Show) -> list[str] | None:
@@ -394,51 +460,159 @@ def _products_at(units: list[Unit]) -> dict[str, int | None]:
     return {f"{u.letter}{s.number}": s.sku_id for u in units for s in u.spots}
 
 
-def _kept(show: Show, units: list[Unit]) -> frozenset[str]:
+def _kept(held: list[Unit], units: list[Unit], typed: set[str] | None) -> frozenset[str]:
     """The spots of a show on now where a product gone out of use stays (Javier's call,
-    2026-12-04): a spot a winner of the show typed after their win (every spot, when who typed
-    what cannot be told) whose product in the show's own copy is the one the shop's layout still
-    has there. Only what the show already holds, so the product check never refuses the save."""
-    if not has_wins(show):
-        return frozenset()
-    typed = _typed(sale_chat.recordings_of(show))
-    held = _products_at(_show_state(show)[0])
+    2026-12-04): a spot a winner of the show typed (`typed`; every spot, when who typed what
+    cannot be told) whose product in the show's own copy (`held`) is the one the shop's layout
+    still has there. Only what the show already holds, so the product check never refuses it."""
+    have = _products_at(held)
     return frozenset(
         code
         for code, sku_id in _products_at(units).items()
-        if sku_id is not None and held.get(code) == sku_id and (typed is None or code in typed)
+        if sku_id is not None and have.get(code) == sku_id and (typed is None or code in typed)
     )
 
 
-def _reach(org_id: int, units: list[Unit], user_id: int | None) -> None:
-    """Every show on now takes the shop's layout as just saved, in the same transaction, wins or
-    not: the Shelves page has already said which winners' picks the save re-points
-    (`live_picks`). A spot a winner of the show typed keeps a product gone out of use (`_kept`)."""
+@dataclass(frozen=True)
+class Move:
+    """A winner's typed spot whose product a save changes, as the pick reads it (`shelves.spots`
+    names only a product in use): `was` → `now`, product ids or None. `gone`: the spot itself
+    goes away."""
+
+    code: str
+    was: int | None
+    now: int | None
+    gone: bool
+
+    def key(self, show: Show) -> str:
+        """What the person acknowledges: this show, this spot, from this product to that one (or
+        to no spot at all). A spot changed again after they saw it is asked about again. Kept in
+        the save's audit row, so what a typed spot named can be told afterwards."""
+        to = "gone" if self.gone else self.now or 0
+        return f"{show.id}:{self.code}:{self.was or 0}>{to}"
+
+
+def _moves(
+    held: list[Unit], after: list[Unit], typed: set[str] | None, in_use: set[int]
+) -> list[Move]:
+    """The typed spots (`typed`; None: every spot of either layout) whose product, as a pick
+    would read it, is not the same in `after` as in `held`: a product changed, put on a spot
+    that was empty or not there yet, taken off, or gone with its spot."""
+    was, now = _products_at(held), _products_at(after)
+    codes = set(was) | set(now) if typed is None else typed
+    out = []
+    for code in codes:
+        a = was.get(code) if was.get(code) in in_use else None
+        b = now.get(code) if now.get(code) in in_use else None
+        if a != b:
+            out.append(Move(code, a, b, code in was and code not in now))
+    return sorted(out, key=lambda m: _in_order(m.code))
+
+
+@dataclass(frozen=True)
+class Reach:
+    """What a save of the shop's layout does to one show on now: the units it takes, and the
+    winners' picks that changes. `unknown`: a laptop's clock hid who typed what (every spot
+    with a product that changes is counted)."""
+
+    show: Show
+    units: list[Unit]
+    moves: list[Move]
+    unknown: bool
+
+
+def _plan(org_id: int, units: list[Unit]) -> list[Reach]:
+    """Every show on now (`following`) with the shop's units as it would take them: a product
+    gone out of use comes as an empty spot, except where a winner typed the spot (`_kept`).
+    Worked out once, and what the save writes (`save_shop`), so what the person is asked about
+    is what is saved."""
     shows = following(org_id)
     if not shows:
-        return
+        return []
     skus = _skus(s.sku_id for u in units for s in u.spots if s.sku_id)
+    out = []
     for show in shows:
-        save_show(show, _for_shows(units, skus, _kept(show, units)), version=None, user_id=user_id)
+        held, held_skus, _ = _show_state(show)
+        # A show with no win has no pick yet to change.
+        typed = _typed(sale_chat.recordings_of(show)) if has_wins(show) else set()
+        after = _for_shows(units, skus, _kept(held, units, typed))
+        in_use = {k for k, sku in (held_skus | skus).items() if sku.active}
+        out.append(Reach(show, after, _moves(held, after, typed, in_use), typed is None))
+    return out
+
+
+def _asking(plans: list[Reach]) -> dict:
+    """The page's question: each pick the save changes, by show, with the products' names (and
+    their SKU codes when the two names read the same: one product's two SKUs)."""
+    skus = _skus(i for p in plans for m in p.moves for i in (m.was, m.now) if i)
+
+    def plain(sku_id: int | None) -> str | None:
+        return _name(skus[sku_id]) if sku_id is not None and sku_id in skus else None
+
+    def named(sku_id: int | None, other: int | None) -> str | None:
+        name = plain(sku_id)
+        if name is not None and name == plain(other) and skus[sku_id].code:
+            return f"{name} ({skus[sku_id].code})"
+        return name
+
+    return {
+        "picksMoved": [
+            {
+                "key": m.key(p.show),
+                "show": _called(p.show),
+                "code": m.code,
+                "was": named(m.was, m.now),
+                "now": named(m.now, m.was),
+                "gone": m.gone,
+            }
+            for p in plans
+            for m in p.moves
+        ],
+        "unknownTyped": any(p.unknown for p in plans if p.moves),
+    }
 
 
 def live_picks(org_id: int) -> dict:
-    """For the Shelves page, to ask before a save re-points a winner's pick: the shows on now
-    that have wins (`liveWithWins`, by name), and the spots their winners typed after their win
-    (`typedSpots`, shelf order; None when a laptop's clock cannot tell who typed what)."""
-    names: list[str] = []
-    typed: set[str] | None = set()
+    """For the Shelves page: the shows on now (`onNow`, by name: the live board is offered) and
+    those that have wins (`liveWithWins`, for the note). Which picks a save changes is the save's
+    own answer (`PicksMoved`), never worked out here."""
+    shows = following(org_id)
+    names = [_called(show) for show in shows if has_wins(show)]
+    return {"hasWins": bool(names), "liveWithWins": names, "onNow": [_called(s) for s in shows]}
+
+
+def board(org_id: int) -> list[dict]:
+    """The live board (Javier's call, 2026-12-04: each spot says how many are left, the count put
+    there less the wins whose winner typed it): for every show on now, the shelves it uses and how
+    many standing wins took each spot so far (`picked`), read as Review's suggestion reads a pick
+    (`shelves.said`: the winner's latest own line after the win, when it names exactly one spot).
+    Not confirmed, and nothing here moves stock. `unread`: a laptop's clock hides who typed what,
+    so nothing is counted down."""
+    out = []
     for show in following(org_id):
-        if not has_wins(show):
-            continue
-        names.append(_called(show))
-        got = _typed(sale_chat.recordings_of(show))
-        typed = None if got is None or typed is None else typed | got
-    return {
-        "hasWins": bool(names),
-        "liveWithWins": names,
-        "typedSpots": None if typed is None else sorted(typed, key=_in_order),
-    }
+        ids = sale_chat.recordings_of(show)
+        recordings = db.session.scalars(select(Show).where(Show.id.in_(ids))).all()
+        unread = bool(sale_chat.unsafe(list(recordings)))
+        picked: Counter[str] = Counter()
+        if not unread:
+            standing = db.session.scalars(
+                select(Sale)
+                .where(Sale.show_id.in_(ids), Sale.status.in_(shelves.STANDING))
+                .options(selectinload(Sale.event).selectinload(ParsedEvent.message))
+            ).all()
+            for said in shelves.said(list(standing)).values():
+                if len(said["spots"]) == 1:
+                    picked[said["spots"][0]] += 1
+        out.append(
+            {
+                "showId": show.id,
+                "show": _called(show),
+                "layout": show_layout(show),
+                "picked": dict(picked),
+                "unread": unread,
+            }
+        )
+    return out
 
 
 def catch_up(org_id: int) -> None:
@@ -530,9 +704,19 @@ def _mirror(ids: list[int], units: list[Unit]) -> None:
         db.session.execute(insert(ShowShelf), rows)
 
 
-def save_shop(org_id: int, units: list[Unit], *, version: int | None, user_id: int | None):
-    """Replace the shop's layout, and with it the layout of every show on now (`_reach`).
-    `version` is the one the person read (None: not held to one). Returns the new layout."""
+def save_shop(
+    org_id: int,
+    units: list[Unit],
+    *,
+    version: int | None,
+    user_id: int | None,
+    acknowledged: frozenset[str] | None,
+) -> tuple[dict, list[str]]:
+    """Replace the shop's layout, and with it the layout of every show on now (`_plan`).
+    `version` is the one the person read (None: not held to one). `acknowledged`: the picks the
+    person was shown (`Move.key`); a save that changes a winner's pick not among them writes
+    nothing and raises PicksMoved. None: no person to ask (nothing is checked). Returns the new
+    layout and the winners' picks it changed (their keys, for the audit row)."""
     _check_size(units)
     db.session.execute(
         pg_insert(ShelfLayout)
@@ -551,14 +735,19 @@ def save_shop(org_id: int, units: list[Unit], *, version: int | None, user_id: i
     if version is not None and version != current:
         raise Stale(STALE)
     _check_products(org_id, units, {s.sku_id for u in before for s in u.spots if s.sku_id})
+    plans = _plan(org_id, units)
+    changed = {m.key(p.show) for p in plans for m in p.moves}
+    if acknowledged is not None and not changed <= acknowledged:
+        raise PicksMoved(_asking(plans))
     _replace([row], units, current + 1, user_id)
-    _reach(org_id, units, user_id)
-    return shop_layout(org_id)
+    for plan in plans:
+        save_show(plan.show, plan.units, version=None, user_id=user_id)
+    return shop_layout(org_id), sorted(changed)
 
 
 def save_show(show: Show, units: list[Unit], *, version: int | None, user_id: int | None):
     """Replace the show's layout, on every recording of it: the shop's save reaching a show on
-    now (`_reach`), a merge or split carrying one, and tests laying a show out. Nobody lays out
+    now (`_plan`), a merge or split carrying one, and tests laying a show out. Nobody lays out
     one show apart from the shop. `version` is the one read (None: not held to one). Wins never
     refuse it (Javier's call, 2026-12-04). Returns the new layout."""
     _check_size(units)
@@ -622,13 +811,16 @@ def copy(
     letters: list[str] | None,
     products: bool,
     user_id: int | None,
-) -> tuple[dict, int]:
+    acknowledged: frozenset[str] | None = None,
+) -> tuple[dict, int, list[str]]:
     """Add units of a layout (`source`: that show's, None: the shop's) at the end of another
     (`target`, None: the shop's), never over a unit that is there: a unit keeps its own letter
     when the target has none of it (so its codes still name the same spots), else it takes the
     next free one. `letters` picks units (None: all of them). With `products` each spot keeps
     its product and count while the product is in use, else it comes empty; without, every
-    spot comes empty. Returns the target's new layout and how many units came."""
+    spot comes empty. Into the shop's layout it is a save of it (`save_shop`, `acknowledged`
+    too). Returns the target's new layout, how many units came and the winners' picks that
+    changed (their keys)."""
     src, src_skus, _ = _shop_state(org_id) if source is None else _show_state(source)
     if letters is not None:
         have = {u.letter: u for u in src}
@@ -666,10 +858,11 @@ def copy(
     ]
     units = current + came
     if target is None:
-        layout = save_shop(org_id, units, version=version, user_id=user_id)
-    else:
-        layout = save_show(target, units, version=version, user_id=user_id)
-    return layout, len(came)
+        layout, changed = save_shop(
+            org_id, units, version=version, user_id=user_id, acknowledged=acknowledged
+        )
+        return layout, len(came), changed
+    return save_show(target, units, version=version, user_id=user_id), len(came), []
 
 
 def adopt(show: Show) -> None:
@@ -677,7 +870,7 @@ def adopt(show: Show) -> None:
     empty spot, each spot keeps its count. Only a winner's-pick show (a show sold one product
     per listing names its products by the listings) and only when it has no layout yet. Never
     fails the caller (a laptop's upload, Whatnot's show read): a show left without the copy
-    takes the shop's at its next save (`_reach`)."""
+    takes the shop's at its next save (`_plan`)."""
     from . import sale_mode
 
     try:

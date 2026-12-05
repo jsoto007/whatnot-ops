@@ -13,11 +13,12 @@ const products = [
   { id: 2, name: 'Red bundle', notes: null, active: true, skus: [{ id: 5, productId: 2, code: 'RED', name: '', active: true, available: -2, onHand: 0, reserved: 2, aliases: [] }] },
 ]
 
-type Read = { version: number; units?: unknown[]; hasWins?: boolean; liveWithWins?: string[]; typedSpots?: string[] | null }
+type Read = { version: number; units?: unknown[]; hasWins?: boolean; liveWithWins?: string[]; onNow?: string[]; boards?: unknown[] }
+type Move = { key: string; show: string; code: string; was: string | null; now: string | null; gone: boolean }
 
 /** The shop's Shelves page; `put` answers a save, `copy` a copy. */
-function mount(read: Read, opts: { put?: (body: unknown) => Response; canEdit?: boolean; fail?: boolean } = {}) {
-  const state = { version: read.version, units: read.units ?? [unitA], puts: [] as unknown[], copies: [] as unknown[] }
+function mount(read: Read, opts: { put?: (body: unknown) => Response; copy?: (body: unknown) => Response | null; canEdit?: boolean; fail?: boolean } = {}) {
+  const state = { version: read.version, units: read.units ?? [unitA], puts: [] as unknown[], copies: [] as unknown[], boardReads: 0 }
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
   vi.stubGlobal(
     'fetch',
@@ -32,10 +33,17 @@ function mount(read: Read, opts: { put?: (body: unknown) => Response; canEdit?: 
       }
       if (url === '/api/shelves') {
         if (opts.fail) return reply({ error: 'Something went wrong.' }, 500)
-        return reply({ layout: { version: state.version, units: state.units }, hasWins: read.hasWins ?? false, liveWithWins: read.liveWithWins ?? [], typedSpots: read.typedSpots === undefined ? [] : read.typedSpots })
+        return reply({ layout: { version: state.version, units: state.units }, hasWins: read.hasWins ?? false, liveWithWins: read.liveWithWins ?? [], onNow: read.onNow ?? read.liveWithWins ?? [] })
+      }
+      if (url === '/api/shelves/board') {
+        state.boardReads += 1
+        return reply({ boards: read.boards ?? [] })
       }
       if (url === '/api/shelves/copy' && init?.method === 'POST') {
-        state.copies.push(JSON.parse(String(init.body)))
+        const body = JSON.parse(String(init.body))
+        state.copies.push(body)
+        const answer = opts.copy?.(body)
+        if (answer) return answer
         state.version += 1
         state.units = [...state.units, { letter: 'B', shelves: [[spot('B1'), spot('B2')], [spot('B3')]] }, { letter: 'D', shelves: [[spot('D1')]] }]
         return reply({ layout: { version: state.version, units: state.units }, came: 2 })
@@ -62,6 +70,22 @@ function mount(read: Read, opts: { put?: (body: unknown) => Response; canEdit?: 
     </QueryClientProvider>,
   )
   return state
+}
+
+const SHOW = 'Tue, Dec 9 · Tech Drop'
+const ASKED = 'This changes what winners picked. Look at those picks, then save again to go ahead.'
+
+/**
+ * The server's answer to a save or copy while a show on now has wins (shelf_layouts.PicksMoved):
+ * the picks it changes (`moves(body)`), 409 and nothing written until the body names them all.
+ */
+function asks(moves: (body: { acknowledged?: string[] }) => Move[], saved: () => Response, unknownTyped = false) {
+  return (raw: unknown) => {
+    const body = raw as { acknowledged?: string[] }
+    const changed = moves(body)
+    if (changed.every((m) => body.acknowledged?.includes(m.key))) return saved()
+    return new Response(JSON.stringify({ error: ASKED, picksMoved: changed, unknownTyped }), { status: 409 })
+  }
 }
 
 test('a manager lays out a spot: searches a product, sees its stock, sets the count and saves', async () => {
@@ -91,11 +115,24 @@ test('a manager lays out a spot: searches a product, sees its stock, sets the co
 
   expect(await screen.findByText('Shelves saved. Every show uses them from now on.')).toBeInTheDocument()
   // The whole layout, with the version it read: an empty spot carries no count.
-  expect(state.puts).toEqual([{ version: 0, units: [{ letter: 'A', shelves: [[null, { skuId: 4, quantity: 2 }, null, null]] }] }])
+  expect(state.puts).toEqual([{ version: 0, units: [{ letter: 'A', shelves: [[null, { skuId: 4, quantity: 2 }, null, null]] }], acknowledged: [] }])
 })
 
 test('while a show on now has wins, every edit is allowed, and a save that changes a pick asks first', async () => {
-  const state = mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: ['A1'] })
+  const emptied: Move = { key: '7:A1:4>0', show: SHOW, code: 'A1', was: 'Holo slab Charizard', now: null, gone: false }
+  const state = mount(
+    { version: 3, hasWins: true, liveWithWins: [SHOW] },
+    {
+      // The server decides: here, only emptying the typed A1 changes a pick.
+      put: asks(
+        (b) => ((b as { units: { shelves: unknown[][] }[] }).units[0].shelves[0][0] === null ? [emptied] : []),
+        () => {
+          state.version += 1
+          return new Response(JSON.stringify({ layout: { version: state.version, units: state.units } }))
+        },
+      ),
+    },
+  )
   const note = await screen.findByTestId('live-wins')
   expect(note).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now and has wins.')
   expect(note).toHaveTextContent("If a save changes a spot a winner typed, you'll see which picks it changes before it saves.")
@@ -107,7 +144,7 @@ test('while a show on now has wins, every edit is allowed, and a save that chang
   expect(screen.getByRole('menuitem', { name: 'Remove the bottom shelf' })).toBeEnabled()
   fireEvent.click(screen.getByRole('button', { name: 'More for unit A' }))
 
-  // A count on the typed A1 and a product on an untyped spot: no pick changes, so it saves at once.
+  // A count on A1 and A3 emptied: the server says no pick changes, so it saves at once.
   fireEvent.click(screen.getByRole('button', { name: /^A1:/ }))
   fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'One more' }))
   fireEvent.click(screen.getByRole('button', { name: /^A3:/ }))
@@ -115,31 +152,41 @@ test('while a show on now has wins, every edit is allowed, and a save that chang
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
   expect(screen.queryByTestId('picks-moved')).toBeNull()
-  expect(state.puts).toHaveLength(1)
+  expect(state.puts).toEqual([{ version: 3, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 5 }, null], [null]] }], acknowledged: [] }])
 
-  // Emptying the typed A1 changes that winner's pick: the page names it, and going back saves nothing.
+  // Emptying the typed A1: the server lists that pick and writes nothing; going back keeps the edit.
   fireEvent.click(screen.getByRole('button', { name: /^A1:/ }))
   fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Empty this spot' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   let asked = await screen.findByTestId('picks-moved')
   expect(screen.getByRole('dialog', { name: 'Change what winners picked?' })).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now.')
   expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A1Holo slab Charizard → becomes empty'])
-  expect(asked).toHaveTextContent('A winner typed each of these after their win.')
+  expect(asked).toHaveTextContent('A winner typed each of these.')
+  expect(screen.queryByRole('alert')).toBeNull() // a question, not an error
   fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
   expect(screen.queryByTestId('picks-moved')).toBeNull()
-  expect(state.puts).toHaveLength(1)
   expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
-  // Asked again, saved anyway.
+  // Asked again, saved anyway: the save names what it was shown.
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   asked = await screen.findByTestId('picks-moved')
   fireEvent.click(screen.getByRole('button', { name: 'Save anyway' }))
   expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
-  expect(state.puts).toHaveLength(2)
-  expect(state.puts[1]).toEqual({ version: 4, units: [{ letter: 'A', shelves: [[null, null], [{ skuId: 5, quantity: 5 }]] }] })
+  expect(state.puts).toHaveLength(4)
+  // (The mock answers every save with the units it began with: A3 is Red bundle again.)
+  expect(state.puts[3]).toEqual({ version: 4, units: [{ letter: 'A', shelves: [[null, null], [{ skuId: 5, quantity: 5 }]] }], acknowledged: ['7:A1:4>0'] })
 })
 
-test("a spot taken away renumbers the spots after it, so a typed pick there is named as gone", async () => {
-  const state = mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: ['A3'] })
+test('a spot taken away renumbers the spots after it, so a typed pick there is named as gone', async () => {
+  const gone: Move = { key: '7:A3:5>gone', show: SHOW, code: 'A3', was: 'Red bundle', now: null, gone: true }
+  const state = mount(
+    { version: 3, hasWins: true, liveWithWins: [SHOW] },
+    {
+      put: asks(
+        () => [gone],
+        () => new Response(JSON.stringify({ layout: { version: 4, units: state.units } })),
+      ),
+    },
+  )
   fireEvent.click(await screen.findByRole('button', { name: 'A2: empty, add a product' }))
   fireEvent.click(screen.getByRole('button', { name: 'Remove this spot' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
@@ -147,17 +194,18 @@ test("a spot taken away renumbers the spots after it, so a typed pick there is n
   expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A3Red bundle → becomes no spot (it goes away)'])
   fireEvent.click(screen.getByRole('button', { name: 'Save anyway' }))
   expect(await screen.findByText('Shelves saved. The show on now uses them too.')).toBeInTheDocument()
-  expect(state.puts).toEqual([{ version: 3, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 4 }], [{ skuId: 5, quantity: 5 }]] }] }])
+  expect(state.puts[1]).toEqual({ version: 3, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 4 }], [{ skuId: 5, quantity: 5 }]] }], acknowledged: ['7:A3:5>gone'] })
 })
 
-test("when a laptop's clock cannot tell who typed what, every spot with a product that changes is named", async () => {
-  mount({ version: 3, hasWins: true, liveWithWins: ['Tue, Dec 9 · Tech Drop'], typedSpots: null })
+test("when a laptop's clock cannot tell who typed what, the list says why it holds every changed spot", async () => {
+  const moved: Move = { key: '7:A3:5>0', show: SHOW, code: 'A3', was: 'Red bundle', now: null, gone: false }
+  mount({ version: 3, hasWins: true, liveWithWins: [SHOW] }, { put: asks(() => [moved], () => new Response('{}'), true) })
   fireEvent.click(await screen.findByRole('button', { name: /^A3:/ }))
   fireEvent.click(within(screen.getByTestId('spot-panel')).getByRole('button', { name: 'Empty this spot' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   const asked = await screen.findByTestId('picks-moved')
   expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['A3Red bundle → becomes empty'])
-  expect(asked).toHaveTextContent("A laptop's clock can't tell who typed what, so this lists every spot with a product that changes.")
+  expect(asked).toHaveTextContent("A laptop's clock can't tell who typed what, so this lists every spot whose product changes.")
 })
 
 test('someone saved in between: the change is refused and loading theirs drops it, only when asked', async () => {
@@ -188,7 +236,7 @@ test('a spot removed before any win renumbers the ones after it', async () => {
   expect(screen.getByRole('button', { name: 'A2: Red bundle, 5 on the spot' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Save shelves' }))
   expect(await screen.findByText('Shelves saved. Every show uses them from now on.')).toBeInTheDocument()
-  expect(state.puts).toEqual([{ version: 1, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 4 }], [{ skuId: 5, quantity: 5 }]] }] }])
+  expect(state.puts).toEqual([{ version: 1, units: [{ letter: 'A', shelves: [[{ skuId: 4, quantity: 4 }], [{ skuId: 5, quantity: 5 }]] }], acknowledged: [] }])
 })
 
 test('a unit moves by its grip with the arrow keys, keeping its letter and the focus', async () => {
@@ -218,9 +266,63 @@ test("copying units into the shop's shelves says beforehand which letter each wi
   fireEvent.click(within(dialog).getByRole('radio', { name: 'Shelves only, spots empty' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Copy 2 units' }))
   expect(await screen.findByText('Copied 2 units: A → B, D.')).toBeInTheDocument()
-  expect(state.copies).toEqual([{ from: 2, to: 'shop', letters: ['A', 'D'], products: false }])
+  expect(state.copies).toEqual([{ from: 2, to: 'shop', letters: ['A', 'D'], products: false, acknowledged: [] }])
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.getByRole('region', { name: 'Unit B' })).toBeInTheDocument()
+})
+
+test('a copy that would change a pick in a show on now asks first, and copies anyway when told', async () => {
+  const filled: Move = { key: '7:B2:0>5', show: SHOW, code: 'B2', was: null, now: 'Red bundle', gone: false }
+  const state = mount(
+    { version: 2, hasWins: true, liveWithWins: [SHOW], units: [unitA, { letter: 'C', shelves: [[spot('C1')]] }] },
+    {
+      // Copied (the mock's usual answer) only once the copy names the pick it was shown.
+      copy: (b) => ((b as { acknowledged: string[] }).acknowledged.includes(filled.key) ? null : new Response(JSON.stringify({ error: ASKED, picksMoved: [filled], unknownTyped: false }), { status: 409 })),
+    },
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy units…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Copy shelving units' })
+  await within(dialog).findByText('2 shelves · 3 spots')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Copy 2 units' }))
+  // Nothing copied yet: the dialog lists the pick, and the button now says what it will do.
+  const asked = await within(dialog).findByTestId('copy-picks')
+  expect(asked).toHaveTextContent('Tue, Dec 9 · Tech Drop is on now.')
+  expect(within(asked).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['B2Empty → becomes Red bundle'])
+  // Another choice is another copy: asked again, from the start.
+  fireEvent.click(within(dialog).getByRole('radio', { name: 'Shelves only, spots empty' }))
+  expect(within(dialog).queryByTestId('copy-picks')).toBeNull()
+  fireEvent.click(within(dialog).getByRole('radio', { name: 'Shelves and products' }))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Copy 2 units' }))
+  await within(dialog).findByTestId('copy-picks')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Copy anyway' }))
+  expect(await screen.findByText('Copied 2 units: A → B, D.')).toBeInTheDocument()
+  expect(state.copies.map((c) => (c as { acknowledged: string[] }).acknowledged)).toEqual([[], [], ['7:B2:0>5']])
+})
+
+test('while a show is on now, anyone opens the full-screen board: each spot says how many are left', async () => {
+  // A1 had 4 put there and 2 winners typed it; A3 had 5 and 6 typed it; A2 is empty.
+  const board = { showId: 7, show: SHOW, layout: { version: 3, units: [unitA] }, picked: { A1: 2, A3: 6, A2: 1 }, unread: false }
+  mount({ version: 3, onNow: [SHOW], boards: [board] }, { canEdit: false })
+  fireEvent.click(await screen.findByRole('button', { name: 'Full-screen board' }))
+  const live = await screen.findByRole('dialog', { name: 'Live shelves board' })
+  expect(await within(live).findByRole('heading', { level: 1, name: SHOW })).toBeInTheDocument()
+  expect(live).toHaveTextContent('Counts go down as winners type a spot in chat after their win. Not confirmed yet; nothing here moves stock.')
+  expect(await within(live).findByRole('group', { name: 'A1: Holo slab Charizard, 2 left' })).toHaveTextContent('A1LOWHolo slab Charizard2left')
+  expect(within(live).getByRole('group', { name: 'A3: Red bundle, 1 more picked than were there' })).toHaveTextContent('A3OVERRed bundle1over')
+  expect(within(live).getByRole('group', { name: 'A2: empty' })).toHaveTextContent('Empty spot')
+  expect(within(live).getByText('1 low')).toBeInTheDocument()
+  expect(within(live).getByText('1 over')).toBeInTheDocument()
+  expect(within(live).queryByText(/gone$/)).toBeNull()
+  expect(within(live).getByText('2 shelves · 2 left on it')).toBeInTheDocument()
+  expect(within(live).getByRole('button', { name: 'Exit full screen' })).toHaveFocus()
+  fireEvent.click(within(live).getByRole('button', { name: 'Exit full screen' }))
+  expect(screen.queryByRole('dialog', { name: 'Live shelves board' })).toBeNull()
+})
+
+test('with no show on now there is no board to open', async () => {
+  mount({ version: 3 })
+  await screen.findByTestId('shelf-version')
+  expect(screen.queryByRole('button', { name: 'Full-screen board' })).toBeNull()
 })
 
 test('someone who cannot lay out the shelves reads them, with nothing to change', async () => {

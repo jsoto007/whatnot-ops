@@ -2,7 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { connectLaptop } from './laptop'
 
 // The shop's shelves while a show is on air: shelves always save (Javier's call, 2026-12-04),
-// and a save that changes a spot a winner typed names that pick first. Names are made up.
+// a save that changes a spot a winner typed is answered with that pick first (the server writes
+// nothing until the person saves anyway), and the live board counts each spot down. Names are
+// made up.
 
 const PW = 'correct-horse-battery'
 const run = Date.now().toString(36)
@@ -69,6 +71,13 @@ test('a show on air takes every save; a save that changes a pick a winner typed 
   await page.getByRole('link', { name: 'Shelves' }).click()
   await expect(page.getByTestId('live-wins')).toContainText('is on now and has wins.')
 
+  // The live board: A1 (no count set) says how many winners took it.
+  await page.getByRole('button', { name: 'Full-screen board' }).click()
+  const board = page.getByRole('dialog', { name: 'Live shelves board' })
+  await expect(board.getByRole('group', { name: 'A1: Glow serum, not counted, 1 picked' })).toBeVisible()
+  await board.getByRole('button', { name: 'Exit full screen' }).click()
+  await expect(board).toHaveCount(0)
+
   // A product on a spot nobody typed changes no pick: it saves at once.
   await putOn(page, /^A2:/, 'teal', 'TEAL')
   await page.getByRole('button', { name: 'Save shelves' }).click()
@@ -80,6 +89,7 @@ test('a show on air takes every save; a save that changes a pick a winner typed 
   await page.getByRole('button', { name: 'Save shelves' }).click()
   const dialog = page.getByRole('dialog', { name: 'Change what winners picked?' })
   await expect(dialog.getByTestId('picks-moved').getByRole('listitem')).toHaveText([/^A1\s*Glow serum.*Teal kit$/])
+  await expect(dialog).toContainText('A winner typed each of these.')
   await dialog.getByRole('button', { name: 'Go back' }).click()
   await expect(page.getByTestId('shelf-version')).toHaveText('NOT SAVED')
 

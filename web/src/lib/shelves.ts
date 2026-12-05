@@ -3,7 +3,7 @@
  * truth). A unit is a letter and a stack of shelves; its spots number on from the top shelf down,
  * left to right, so a spot's code ("A7") comes from where it sits and is never typed.
  */
-import { apiGet } from './api'
+import { ApiError, apiGet } from './api'
 
 /** One spot as the API sends it. */
 export interface LayoutSpot {
@@ -25,16 +25,73 @@ export interface ShelfLayout {
 }
 /**
  * The shop's shelves, which every show uses until a person changes them, and the shows on now
- * that have wins: `liveWithWins` names them, `typedSpots` are the spots their winners typed after
- * a win (null = a laptop's clock cannot tell who typed what), so the page can say which picks a
- * save re-points before it saves.
+ * that have wins (`liveWithWins`, by name). Which winners' picks a save changes is the save's own
+ * answer (`picksAsked`).
  */
 export interface ShopShelves {
   layout: ShelfLayout
   hasWins: boolean
   liveWithWins: string[]
-  typedSpots: string[] | null
+  /** The winner's-pick shows on now, by name: the live board is offered while there is one. */
+  onNow: string[]
 }
+
+/**
+ * One show on now, for the live board (GET /api/shelves/board): the shelves it uses and how many
+ * standing wins took each spot so far, read from what each winner last typed after their win.
+ * `unread`: a laptop's clock hides who typed what, so nothing is counted down.
+ */
+export interface LiveBoard {
+  showId: number
+  show: string
+  layout: ShelfLayout
+  picked: Record<string, number>
+  unread: boolean
+}
+
+/** At or under this many left, a spot reads LOW (the approved board: "Low: 2 or fewer"). */
+export const LOW_AT = 2
+
+export type LeftKind = 'empty' | 'uncounted' | 'plenty' | 'low' | 'gone' | 'over'
+export interface SpotLeft {
+  kind: LeftKind
+  /** The big number: how many left, how many over, or the count put there. */
+  big: string
+  /** The words beside it. */
+  unit: string
+  tag: '' | 'LOW' | 'GONE' | 'OVER'
+  aria: string
+}
+
+/**
+ * How a spot reads on the live board: its count less the wins that took it. A spot with no count
+ * says how many were picked and that it is not counted; when a clock hides who typed what, every
+ * spot shows the count put there, not counted down.
+ */
+export function leftOf(s: LayoutSpot, picked: number, unread: boolean): SpotLeft {
+  if (s.skuId === null) return { kind: 'empty', big: '', unit: '', tag: '', aria: `${s.spot}: empty` }
+  const name = s.name ?? 'A product'
+  if (unread) {
+    const put = s.quantity === null ? '—' : String(s.quantity)
+    return { kind: 'uncounted', big: put, unit: s.quantity === null ? 'not counted' : 'put there · not counted down', tag: '', aria: `${s.spot}: ${name}, not counted down` }
+  }
+  if (s.quantity === null) return { kind: 'uncounted', big: '—', unit: `${picked} picked · not counted`, tag: '', aria: `${s.spot}: ${name}, not counted, ${picked} picked` }
+  const left = s.quantity - picked
+  if (left < 0) return { kind: 'over', big: String(-left), unit: 'over', tag: 'OVER', aria: `${s.spot}: ${name}, ${-left} more picked than were there` }
+  if (left === 0) return { kind: 'gone', big: '0', unit: 'left', tag: 'GONE', aria: `${s.spot}: ${name}, none left` }
+  if (left <= LOW_AT) return { kind: 'low', big: String(left), unit: 'left', tag: 'LOW', aria: `${s.spot}: ${name}, ${left} left` }
+  return { kind: 'plenty', big: String(left), unit: 'left', tag: '', aria: `${s.spot}: ${name}, ${left} left` }
+}
+
+/** How many are left on a unit: each counted spot's own, never below none. */
+export function leftOnUnit(unit: LayoutUnit, picked: Record<string, number>): number {
+  return unit.shelves.flat().reduce((n, s) => (s.skuId === null || s.quantity === null ? n : n + Math.max(0, s.quantity - (picked[s.spot] ?? 0))), 0)
+}
+
+export const BOARD_KEY = ['shelves', 'board']
+/** Read again this often while the board is open: winners type their spots all show long. */
+export const BOARD_EVERY_MS = 5_000
+export const fetchBoards = async () => (await apiGet<{ boards: LiveBoard[] }>('/api/shelves/board')).boards
 /** Where units can be copied from (GET /api/shelves/sources). */
 export interface CopySource {
   kind: 'shop' | 'show'
@@ -113,41 +170,38 @@ export function arrivals(chosen: string[], target: string[]): { from: string; to
   return chosen.map((from) => ({ from, to: own.has(from) ? from : spare[i++] }))
 }
 
-/** A winner's pick a save would re-point: the spot they typed, and what it held and will hold. */
+/**
+ * A winner's pick a save would change, as the server worked it out at the save
+ * (api/app/services/shelf_layouts.py `PicksMoved`): the show, the spot they typed, and the product
+ * it named and will name. `key` is what "Save anyway" sends back to say the person saw it.
+ */
 export interface PickMove {
+  key: string
+  show: string
   code: string
   was: string | null
   now: string | null
-  /** The spot itself goes away (or its number now names nothing). */
+  /** The spot itself goes away. */
   gone: boolean
 }
+/** The server's question: a save or copy that changes winners' picks wrote nothing (409). */
+export interface PicksAsked {
+  picksMoved: PickMove[]
+  /** A laptop's clock hid who typed what: every spot whose product changes is listed. */
+  unknownTyped: boolean
+}
 
-const inOrder = (a: string, b: string) => a[0].localeCompare(b[0]) || Number(a.slice(1)) - Number(b.slice(1))
+/** The question a refused save carries, or null for any other error (a stale save among them). */
+export function picksAsked(e: unknown): PicksAsked | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null
+  const body = e.body as Partial<PicksAsked> | undefined
+  return body && Array.isArray(body.picksMoved) && body.picksMoved.length ? { picksMoved: body.picksMoved, unknownTyped: body.unknownTyped === true } : null
+}
 
-/**
- * The winners' picks a save would re-point. Shelves always save (Javier's call, 2026-12-04), but
- * a pick is read after the show against the shelves as they are then, so the page names these
- * first: every spot a winner typed whose product the save changes, takes off or takes away
- * (numbers shifting included, since a code is its place). `typed` null: who typed what cannot be
- * told, so every spot that held a product counts. In shelf order (A2 before A10).
- */
-export function picksMoved(layout: ShelfLayout, units: DraftUnit[], typed: string[] | null): PickMove[] {
-  const before = new Map<string, LayoutSpot>()
-  for (const u of layout.units) for (const row of u.shelves) for (const s of row) before.set(s.spot, s)
-  const after = new Map<string, Cell>()
-  for (const unit of units) {
-    const codes = codesOf(unit)
-    unit.shelves.forEach((row, s) => row.forEach((cell, i) => after.set(codes[s][i], cell)))
-  }
-  const asked = typed ?? [...before.values()].filter((s) => s.skuId !== null).map((s) => s.spot)
-  const out: PickMove[] = []
-  for (const code of new Set(asked)) {
-    const was = before.get(code)
-    const now = after.get(code)
-    if ((was?.skuId ?? null) === (now?.skuId ?? null)) continue
-    out.push({ code, was: was?.skuId != null ? was.name : null, now: now?.skuId != null ? now.name : null, gone: now === undefined })
-  }
-  return out.sort((a, b) => inOrder(a.code, b.code))
+/** "Tue, Dec 9 · Tech Drop is on now", naming each show the picks are in. */
+export function onNowWords(asked: PicksAsked): string {
+  const shows = [...new Set(asked.picksMoved.map((m) => m.show))]
+  return `${shows.join(' and ')} ${shows.length > 1 ? 'are' : 'is'} on now`
 }
 
 export const SHELVES_KEY = ['shelves', 'shop']

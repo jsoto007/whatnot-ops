@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ApiError, api, apiGet } from '../../lib/api'
 import { fmtLongDate, plural } from '../../lib/format'
-import { LETTERS, arrivals, fetchShowLayout, type CopySource, type ShelfLayout } from '../../lib/shelves'
+import { LETTERS, arrivals, fetchShowLayout, onNowWords, picksAsked, type CopySource, type PicksAsked, type ShelfLayout } from '../../lib/shelves'
 import { Modal } from '../Modal'
+import { PicksMoved } from './PicksMoved'
 
 type From = 'shop' | number
 
@@ -14,7 +15,9 @@ const and = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).
  * from the shop's own (to make another unit like one): all of them or some, with their products
  * or as empty shelves. Copied units are added next to the ones there and nothing there changes;
  * the preview says which letter each one will have, as the server decides it (lib/shelves.ts
- * arrivals, checked against the layout that comes back).
+ * arrivals, checked against the layout that comes back). A copy is a save of the shop's shelves:
+ * when it changes a winner's pick in a show on now, the server copies nothing and lists those
+ * picks, and the person copies anyway or changes what to copy.
  */
 export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; onClose: () => void; onDone: (layout: ShelfLayout, moved: { from: string; to: string }[]) => void }) {
   const sources = useQuery({ queryKey: ['shelves', 'sources'], queryFn: () => apiGet<{ sources: CopySource[] }>('/api/shelves/sources') })
@@ -30,6 +33,8 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
   const [off, setOff] = useState<Record<string, string[]>>({})
   const [products, setProducts] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // The picks this copy would change, as the server listed them; any other choice asks again.
+  const [asked, setAsked] = useState<PicksAsked | null>(null)
 
   const target = current.units.map((u) => u.letter)
   const letters = source?.letters ?? []
@@ -38,7 +43,10 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
   const chosen = letters.filter((x) => !skipped.includes(x))
   const plan = arrivals(chosen, target)
   const room = LETTERS.length - target.length
-  const toggle = (letter: string) => setOff((o) => ({ ...o, [String(from)]: skipped.includes(letter) ? skipped.filter((x) => x !== letter) : [...skipped, letter] }))
+  const toggle = (letter: string) => {
+    setAsked(null)
+    setOff((o) => ({ ...o, [String(from)]: skipped.includes(letter) ? skipped.filter((x) => x !== letter) : [...skipped, letter] }))
+  }
   const sizeOf = (letter: string) => {
     const unit = sourceLayout?.units.find((u) => u.letter === letter)
     return unit ? `${plural(unit.shelves.length, 'shelf', 'shelves')} · ${plural(unit.shelves.flat().length, 'spot', 'spots')}` : ''
@@ -47,7 +55,7 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
   const renamed = (plan ?? []).filter((m) => m.from !== m.to)
 
   const copy = useMutation({
-    mutationFn: () => api<{ layout: ShelfLayout; came: number }>('POST', '/api/shelves/copy', { from, to: 'shop', letters: chosen, products }),
+    mutationFn: (acknowledged: string[]) => api<{ layout: ShelfLayout; came: number }>('POST', '/api/shelves/copy', { from, to: 'shop', letters: chosen, products, acknowledged }),
     onSuccess: (r) => {
       // Say what the server did: the units it added come last, in order.
       const came = r.layout.units.slice(r.layout.units.length - r.came).map((u) => u.letter)
@@ -56,7 +64,11 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
         chosen.map((x, i) => ({ from: x, to: came[i] ?? plan?.[i]?.to ?? x })),
       )
     },
-    onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not copy the units. Try again.'),
+    onError: (e) => {
+      const question = picksAsked(e)
+      setAsked(question)
+      setError(question ? null : e instanceof ApiError ? e.message : 'Could not copy the units. Try again.')
+    },
   })
 
   return (
@@ -75,8 +87,8 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
             Cancel
           </button>
           {offered.length > 0 && (
-            <button type="button" className="bp-btn primary" disabled={!plan || !chosen.length || copy.isPending} onClick={() => copy.mutate()}>
-              {copy.isPending ? 'Copying…' : `Copy ${plural(chosen.length, 'unit', 'units')}`}
+            <button type="button" className="bp-btn primary" disabled={!plan || !chosen.length || copy.isPending} onClick={() => copy.mutate(asked ? asked.picksMoved.map((m) => m.key) : [])}>
+              {copy.isPending ? 'Copying…' : asked ? 'Copy anyway' : `Copy ${plural(chosen.length, 'unit', 'units')}`}
             </button>
           )}
         </>
@@ -95,7 +107,15 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
                 const value = s.kind === 'shop' ? 'shop' : String(s.showId)
                 return (
                   <label className="bp-choice" key={value}>
-                    <input type="radio" name="copy-from" checked={String(from) === value} onChange={() => setPicked(s.kind === 'shop' ? 'shop' : s.showId!)} />
+                    <input
+                      type="radio"
+                      name="copy-from"
+                      checked={String(from) === value}
+                      onChange={() => {
+                        setAsked(null)
+                        setPicked(s.kind === 'shop' ? 'shop' : s.showId!)
+                      }}
+                    />
                     <span className="grow">
                       <b>{nameOf(s)}</b>
                       <small>{s.kind === 'shop' ? 'These shelves: copy a unit to make another like it' : 'What this show used'}</small>
@@ -130,11 +150,27 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
               <legend>What comes</legend>
               <div className="bp-segment">
                 <label>
-                  <input type="radio" name="copy-what" checked={products} onChange={() => setProducts(true)} />
+                  <input
+                    type="radio"
+                    name="copy-what"
+                    checked={products}
+                    onChange={() => {
+                      setAsked(null)
+                      setProducts(true)
+                    }}
+                  />
                   Shelves and products
                 </label>
                 <label>
-                  <input type="radio" name="copy-what" checked={!products} onChange={() => setProducts(false)} />
+                  <input
+                    type="radio"
+                    name="copy-what"
+                    checked={!products}
+                    onChange={() => {
+                      setAsked(null)
+                      setProducts(false)
+                    }}
+                  />
                   Shelves only, spots empty
                 </label>
               </div>
@@ -164,6 +200,14 @@ export function CopyUnits({ current, onClose, onDone }: { current: ShelfLayout; 
               )}
             </div>
           </>
+        )}
+        {asked && (
+          <div className="bp-note small" role="alert" data-testid="copy-picks">
+            <span>
+              <b>{onNowWords(asked)}.</b> Winners&apos; picks are read against these shelves after the show, so copying changes {asked.picksMoved.length === 1 ? 'this pick' : 'these picks'}:
+            </span>
+            <PicksMoved asked={asked} />
+          </div>
         )}
         {error && (
           <p className="bp-error" role="alert">

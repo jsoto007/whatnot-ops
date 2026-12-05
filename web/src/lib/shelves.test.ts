@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { EMPTY, LETTERS, arrivals, codesOf, draftOf, nextLetter, payload, picksMoved, type DraftUnit, type ShelfLayout } from './shelves'
+import { ApiError } from './api'
+import { EMPTY, LETTERS, arrivals, codesOf, leftOf, leftOnUnit, nextLetter, payload, picksAsked, type DraftUnit, type LayoutSpot } from './shelves'
 
 const cell = (skuId: number | null, quantity: number | null = null) => ({ ...EMPTY, skuId, quantity })
 
@@ -56,50 +57,41 @@ describe('how copied units arrive', () => {
   })
 })
 
-describe('the picks a save re-points', () => {
-  // A1 Red, A2 empty, A3 Blue on the top shelf; A4 Red on the one below.
-  const spot = (n: number, sku: [number, string, string] | null) => ({ spot: `A${n}`, number: n, skuId: sku?.[0] ?? null, code: sku?.[1] ?? null, name: sku?.[2] ?? null, inUse: true, quantity: null })
-  const RED: [number, string, string] = [5, 'RED', 'Red']
-  const BLUE: [number, string, string] = [6, 'BLU', 'Blue']
-  const layout: ShelfLayout = { version: 3, units: [{ letter: 'A', shelves: [[spot(1, RED), spot(2, null), spot(3, BLUE)], [spot(4, RED)]] }] }
-  const cell = (sku: [number, string, string] | null) => (sku ? { skuId: sku[0], quantity: null, code: sku[1], name: sku[2], inUse: true } : { ...EMPTY })
-  const draft = (...shelves: ([number, string, string] | null)[][]) => [{ letter: 'A', shelves: shelves.map((row) => row.map(cell)) }]
-
-  test('nothing when the typed spots hold what they held, whatever else changes', () => {
-    expect(picksMoved(layout, draftOf(layout), ['A1', 'A3'])).toEqual([])
-    expect(picksMoved(layout, draft([RED, BLUE, BLUE], [RED]), ['A1', 'A3'])).toEqual([])
+describe('the question a save that changes picks answers with', () => {
+  const move = { key: '7:A1:1>2', show: 'Tue, Dec 9 · Tech Drop', code: 'A1', was: 'Red', now: 'Blue', gone: false }
+  test('is read off the 409 the server sent', () => {
+    expect(picksAsked(new ApiError(409, 'This changes what winners picked.', { error: 'x', picksMoved: [move], unknownTyped: true }))).toEqual({ picksMoved: [move], unknownTyped: true })
   })
-
-  test('a typed spot whose product changes, goes or comes is named, in shelf order', () => {
-    expect(picksMoved(layout, draft([BLUE, null, null], [RED]), ['A3', 'A1', 'A2'])).toEqual([
-      { code: 'A1', was: 'Red', now: 'Blue', gone: false },
-      { code: 'A3', was: 'Blue', now: null, gone: false },
-    ])
-    // An empty spot a winner typed gets a product: their pick now reads it.
-    expect(picksMoved(layout, draft([RED, BLUE, BLUE], [RED]), ['A2'])).toEqual([{ code: 'A2', was: null, now: 'Blue', gone: false }])
+  test('is never a stale save or any other error', () => {
+    expect(picksAsked(new ApiError(409, 'Someone else changed these shelves', { error: 'x' }))).toBeNull()
+    expect(picksAsked(new ApiError(409, 'x', { picksMoved: [] }))).toBeNull()
+    expect(picksAsked(new ApiError(400, 'x', { picksMoved: [move] }))).toBeNull()
+    expect(picksAsked(new Error('offline'))).toBeNull()
   })
+})
 
-  test('numbers shifting re-point picks: a code is its place', () => {
-    // A spot taken off the top shelf: A3 is now what was A4, and A4 is no more.
-    expect(picksMoved(layout, draft([RED, null], [RED]), ['A3', 'A4'])).toEqual([
-      { code: 'A3', was: 'Blue', now: 'Red', gone: false },
-      { code: 'A4', was: 'Red', now: null, gone: true },
-    ])
+describe('how a spot reads on the live board', () => {
+  const at = (quantity: number | null, skuId: number | null = 4): LayoutSpot => ({ spot: 'A1', number: 1, skuId, code: 'HOLO', name: 'Holo slab', inUse: true, quantity })
+  const read = (s: LayoutSpot, picked: number, unread = false) => {
+    const l = leftOf(s, picked, unread)
+    return [l.kind, l.big, l.unit, l.tag]
+  }
+  test('its count less the wins that took it: plenty, low at two or fewer, gone, over', () => {
+    expect(read(at(6), 2)).toEqual(['plenty', '4', 'left', ''])
+    expect(read(at(6), 4)).toEqual(['low', '2', 'left', 'LOW'])
+    expect(read(at(3), 3)).toEqual(['gone', '0', 'left', 'GONE'])
+    expect(read(at(5), 6)).toEqual(['over', '1', 'over', 'OVER'])
+    expect(leftOf(at(5), 6, false).aria).toBe('A1: Holo slab, 1 more picked than were there')
   })
-
-  test('when who typed what cannot be told, every spot that held a product counts', () => {
-    expect(picksMoved(layout, draft([BLUE, RED, BLUE], [null]), null)).toEqual([
-      { code: 'A1', was: 'Red', now: 'Blue', gone: false },
-      { code: 'A4', was: 'Red', now: null, gone: false },
-    ])
+  test('a spot with no count says how many were picked; an empty one says nothing', () => {
+    expect(read(at(null), 2)).toEqual(['uncounted', '—', '2 picked · not counted', ''])
+    expect(read(at(null, null), 0)).toEqual(['empty', '', '', ''])
   })
-
-  test('A10 comes after A2, and a unit that goes takes its typed spots with it', () => {
-    const many: ShelfLayout = { version: 1, units: [{ letter: 'A', shelves: [Array.from({ length: 10 }, (_, i) => spot(i + 1, RED))] }] }
-    const moved = picksMoved(many, [] as DraftUnit[], ['A10', 'A2'])
-    expect(moved.map((m) => [m.code, m.gone])).toEqual([
-      ['A2', true],
-      ['A10', true],
-    ])
+  test('when a clock hides who typed what, the count put there stands, not counted down', () => {
+    expect(read(at(6), 4, true)).toEqual(['uncounted', '6', 'put there · not counted down', ''])
+  })
+  test("a unit's total never takes a spot below none", () => {
+    const unit = { letter: 'A', shelves: [[at(6), { ...at(5), spot: 'A2' }], [{ ...at(null), spot: 'A3' }]] }
+    expect(leftOnUnit(unit, { A1: 2, A2: 9, A3: 4 })).toBe(4)
   })
 })

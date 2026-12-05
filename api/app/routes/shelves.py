@@ -25,39 +25,77 @@ def _version(body: dict):
     return version
 
 
+# A save names at most one pick per spot of every show on now: far fewer than this.
+MAX_ACKNOWLEDGED = 2000
+
+
+def _acknowledged(body: dict) -> frozenset[str]:
+    """The winners' picks the person was shown and saved anyway (`PicksMoved`): none at first."""
+    given = body.get("acknowledged", [])
+    if not (
+        isinstance(given, list)
+        and len(given) <= MAX_ACKNOWLEDGED
+        and all(isinstance(x, str) and len(x) <= 64 for x in given)
+    ):
+        raise ShelfError("Send the picks you were shown as a list.")
+    return frozenset(given)
+
+
+def _refused(e: ShelfError):
+    """Nothing of the save is kept. A save that changes winners' picks answers with them
+    (`PicksMoved.payload`), so the page can ask the person."""
+    db.session.rollback()
+    return jsonify({"error": str(e), **getattr(e, "payload", {})}), e.status
+
+
 @bp.get("")
 @require("shows.view")
 def get_shop():
-    """The layout, and the spots winners typed in the shows on now (`live_picks`), so the page
-    can say which picks a save re-points before it saves."""
+    """The layout, and the shows on now that have wins (`live_picks`), for the page's note."""
     org_id = g.u.organization_id
     return jsonify(
         {"layout": shelf_layouts.shop_layout(org_id), **shelf_layouts.live_picks(org_id)}
     )
 
 
+@bp.get("/board")
+@require("shows.view", heavy=True)
+def live_board():
+    """The live board, read again every few seconds while it is open: for each show on now, its
+    shelves and how many wins took each spot so far (`shelf_layouts.board`)."""
+    return jsonify({"boards": shelf_layouts.board(g.u.organization_id)})
+
+
 @bp.put("")
 @require("review.act")
 def save_shop():
-    """Lay out the shop's own shelving units: {version, units}, the whole layout."""
+    """Lay out the shop's own shelving units: {version, units, acknowledged?}, the whole layout.
+    A save that changes what a winner of a show on now typed is answered 409 with those picks
+    (`picksMoved`) and writes nothing; sent again with their keys in `acknowledged`, it saves."""
     body = request.get_json(silent=True) or {}
     try:
-        layout = shelf_layouts.save_shop(
+        layout, changed = shelf_layouts.save_shop(
             g.u.organization_id,
             shelf_layouts.parse(body.get("units")),
             version=_version(body),
             user_id=g.u.id,
+            acknowledged=_acknowledged(body),
         )
     except ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
+        return _refused(e)
+    details = {"units": len(layout["units"]), "spots": _spots(layout)}
+    if changed:
+        # How many, for the activity sentence; which (show, spot, product before > after), so
+        # what a winner's typed spot named can be told afterwards.
+        details["picksChanged"] = len(changed)
+        details["picks"] = changed
     audit.record(
         g.u.organization_id,
         "shelves.saved",
         user=g.u,
         target_type="organization",
         target_id=g.u.organization_id,
-        details={"units": len(layout["units"]), "spots": _spots(layout)},
+        details=details,
     )
     db.session.commit()
     return jsonify({"layout": layout})
@@ -85,8 +123,9 @@ def _end(given, what: str) -> Show | None:
 @require("review.act")
 def copy():
     """Copy shelving units into the shop's layout: {from: "shop" | show id, letters?: ["A"],
-    products: bool} (`to`, when sent, is "shop"). They come at the end under the next free
-    letters, and reach the shows on now like any save of the shop's."""
+    products: bool, acknowledged?} (`to`, when sent, is "shop"). They come at the end under the
+    next free letters, and reach the shows on now like any save of the shop's, asking first the
+    same way when that changes a winner's pick."""
     body = request.get_json(silent=True) or {}
     try:
         source = _end(body.get("from"), "from")
@@ -100,23 +139,28 @@ def copy():
         products = body.get("products")
         if not isinstance(products, bool):
             raise ShelfError("Say whether the products come too.")
-        layout, came = shelf_layouts.copy(
+        layout, came, changed = shelf_layouts.copy(
             g.u.organization_id,
             source=source,
             target=None,
             letters=letters,
             products=products,
             user_id=g.u.id,
+            acknowledged=_acknowledged(body),
         )
     except ShelfError as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), e.status
+        return _refused(e)
     details = {
         "units": len(layout["units"]),
         "spots": _spots(layout),
         "copied": "shop" if source is None else "show",
         "came": came,
     }
+    if changed:
+        # How many, for the activity sentence; which (show, spot, product before > after), so
+        # what a winner's typed spot named can be told afterwards.
+        details["picksChanged"] = len(changed)
+        details["picks"] = changed
     audit.record(
         g.u.organization_id,
         "shelves.saved",

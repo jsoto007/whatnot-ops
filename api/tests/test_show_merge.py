@@ -621,7 +621,7 @@ def test_a_made_show_starts_with_the_shops_units_and_they_survive_the_fold(app, 
         units = shelf_layouts.parse(
             [{"letter": "C", "shelves": [[{"skuId": shop["red"], "quantity": 4}], [None]]}]
         )
-        shelf_layouts.save_shop(shop["org"], units, version=0, user_id=None)
+        shelf_layouts.save_shop(shop["org"], units, version=0, user_id=None, acknowledged=None)
         db.session.commit()
     _quiet(app, shop)
     live = _live(shop)
