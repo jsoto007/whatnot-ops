@@ -889,6 +889,35 @@ def adopt(show: Show) -> None:
         log.exception("show %s: the shop's shelves were not copied to it", show.id)
 
 
+def follow(show: Show) -> None:
+    """A show that has just become one of the shows on now with a copy taken from a show that
+    is over (the later half of a split recording: no save reached its copy since the earlier
+    show ended) takes the shop's layout as a save gives it to every show on now: a product
+    gone out of use comes as an empty spot, except on a spot one of its winners typed
+    (`_kept`). A show that is over, or sold one product per listing, is left as it is, and so
+    is every show while the shop has no units. Never fails the caller (the split)."""
+    try:
+        with db.session.begin_nested():
+            key = show.whatnot_show_id
+            on_now = [
+                s
+                for s in following(show.organization_id)
+                if s.id == show.id or (key is not None and s.whatnot_show_id == key)
+            ]
+            if not on_now:
+                return
+            units, _, _ = _shop_state(show.organization_id)
+            if not units:
+                return
+            skus = _skus(s.sku_id for u in units for s in u.spots if s.sku_id)
+            held, _, _ = _show_state(on_now[0])
+            typed = _typed(sale_chat.recordings_of(on_now[0])) if has_wins(on_now[0]) else set()
+            after = _for_shows(units, skus, _kept(held, units, typed))
+            save_show(on_now[0], after, version=None, user_id=None)
+    except Exception:
+        log.exception("show %s: the shop's shelves were not given to it", show.id)
+
+
 def carry(source_id: int, target_id: int, org_id: int) -> None:
     """The layout `source_id` uses goes on in `target_id` (a show folded into another, or the
     later half of a split recording), over the target's: units and show_shelves as they are,

@@ -1343,3 +1343,44 @@ def test_a_show_whatnot_gave_no_start_counts_from_when_it_was_seen_live_not_its_
         assert window.begin == now - 2 * H - show_split.START_GRACE
         assert not window.holds(now - 3 * H)
         db.session.rollback()
+
+
+def test_the_late_half_uses_the_shops_shelves_as_they_stand(app, shop):
+    """Every show uses the shop's shelves until a person changes them (Javier's call,
+    2026-12-04). A laptop recorded through two shows, and between them the shop put another
+    product on A1: after the split the late show's half reads the shop's shelves as they
+    stand, while the early show keeps what it ended with."""
+    from app.services import catalog, shelf_layouts
+
+    def a1(sku_id):
+        return shelf_layouts.parse([{"letter": "A", "shelves": [[{"skuId": sku_id}]]}])
+
+    _quiet(app, shop)
+    early, _late = _two_shows(shop, late_status="live")
+    with app.app_context():
+        blu = catalog.create_product(shop["org"], "Blu bundle", skus=[{"code": "BLU"}])
+        blu = blu.skus[0].id
+        shelf_layouts.save_shop(
+            shop["org"], a1(shop["red"]), version=None, user_id=None, acknowledged=None
+        )
+        db.session.commit()
+    rec = _recording(
+        app, shop, LINES, began=5 * H + 10 * M, address=f"https://www.whatnot.com/live/{early}"
+    )
+    with app.app_context():
+        shelf_layouts.adopt(db.session.get(Show, rec))  # it took the shop's at Start
+        db.session.commit()
+    _read(app, shop)  # tied to the early show by its address; nothing parsed yet: not split
+    assert _parts(app) == [rec]
+    with app.app_context():
+        # Between the shows the shop re-lays A1; the early show is over and keeps its copy.
+        shelf_layouts.save_shop(shop["org"], a1(blu), version=None, user_id=None, acknowledged=None)
+        db.session.commit()
+    run(app, rec)
+    _read(app, shop)
+    parts = _parts(app)
+    assert len(parts) == 2
+    with app.app_context():
+        spots = {(s.show_id, s.code): s.sku_id for s in db.session.scalars(select(ShowShelf))}
+    assert spots[(rec, "A1")] == shop["red"]
+    assert spots[(parts[1], "A1")] == blu

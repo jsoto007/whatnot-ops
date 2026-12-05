@@ -370,7 +370,8 @@ commands.
   it. A show keeps a copy (what its picks read, and what is left once it is over): a new
   winner's-pick show takes the shop's when it is made (`adopt`, from ingest and the made
   show; never a show already over or a recording first uploaded 12 h late), a show switched
-  to winner's-pick takes it then (`catch_up`), and **every save of the shop's reaches every
+  to winner's-pick takes it then (`catch_up`), the later half of a split recording still on now
+  takes it at the split (`follow`: its copy came from a show that is over), and **every save of the shop's reaches every
   winner's-pick show on now** (`following`, `_reach`: started in the last 2 days, not over
   by `showend`; one per Whatnot show). A show that is over keeps its last copy. Nobody lays
   out one show apart from the shop: the show page has no Shelves tab, and

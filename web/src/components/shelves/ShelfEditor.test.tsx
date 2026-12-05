@@ -17,7 +17,7 @@ type Read = { version: number; units?: unknown[]; hasWins?: boolean; liveWithWin
 type Move = { key: string; show: string; code: string; was: string | null; now: string | null; gone: boolean }
 
 /** The shop's Shelves page; `put` answers a save, `copy` a copy. */
-function mount(read: Read, opts: { put?: (body: unknown) => Response; copy?: (body: unknown) => Response | null; canEdit?: boolean; fail?: boolean } = {}) {
+function mount(read: Read, opts: { put?: (body: unknown) => Response; copy?: (body: unknown) => Response | null; canEdit?: boolean; fail?: boolean; boardFailsAfter?: number } = {}) {
   const state = { version: read.version, units: read.units ?? [unitA], puts: [] as unknown[], copies: [] as unknown[], boardReads: 0 }
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
   vi.stubGlobal(
@@ -37,6 +37,7 @@ function mount(read: Read, opts: { put?: (body: unknown) => Response; copy?: (bo
       }
       if (url === '/api/shelves/board') {
         state.boardReads += 1
+        if (opts.boardFailsAfter !== undefined && state.boardReads > opts.boardFailsAfter) return reply({ error: 'Something went wrong.' }, 500)
         return reply({ boards: read.boards ?? [] })
       }
       if (url === '/api/shelves/copy' && init?.method === 'POST') {
@@ -317,6 +318,25 @@ test('while a show is on now, anyone opens the full-screen board: each spot says
   expect(within(live).getByRole('button', { name: 'Exit full screen' })).toHaveFocus()
   fireEvent.click(within(live).getByRole('button', { name: 'Exit full screen' }))
   expect(screen.queryByRole('dialog', { name: 'Live shelves board' })).toBeNull()
+})
+
+test('a board that cannot refresh says its counts are old instead of keeping them quietly', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const board = { showId: 7, show: SHOW, layout: { version: 3, units: [unitA] }, picked: { A1: 2 }, unread: false }
+    const state = mount({ version: 3, onNow: [SHOW], boards: [board] }, { boardFailsAfter: 1 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Full-screen board' }))
+    const live = await screen.findByRole('dialog', { name: 'Live shelves board' })
+    expect(await within(live).findByRole('group', { name: 'A1: Holo slab Charizard, 2 left' })).toBeInTheDocument()
+    expect(within(live).queryByRole('alert')).toBeNull()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await within(live).findByRole('alert')).toHaveTextContent('NOT UPDATING: these counts are old')
+    expect(state.boardReads).toBe(2)
+    // The last counts it had stay on screen, under the warning.
+    expect(within(live).getByRole('group', { name: 'A1: Holo slab Charizard, 2 left' })).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('with no show on now there is no board to open', async () => {

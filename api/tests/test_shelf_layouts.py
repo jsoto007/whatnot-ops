@@ -533,7 +533,7 @@ def test_a_save_that_changes_a_winners_pick_asks_first_then_saves(app, client, w
         spots = shelves.spots(db.session.get(Show, show))
     assert {code: sku_id for code, (sku_id, _) in spots.items()} == {"A1": p["BLU"], "A2": p["RED"]}
     assert _last_words(app, "shelves.saved").endswith(
-        ", changing what 1 winner picked in a show on now"
+        ", confirmed after being shown 1 spot winners may have picked in a show on now"
     )
     # A spot only a viewer typed (A2) changes no pick: saved at once.
     units = [{"letter": "A", "shelves": [[blu, None, None, None, None]]}]
@@ -646,7 +646,7 @@ def test_copying_units_asks_first_when_it_fills_a_spot_a_winner_typed(app, clien
     assert r.status_code == 200, r.get_json()
     assert _grid(_show_layout(client, show))["B"][0][:2] == [("B1", "RED", 2), ("B2", "BLU", None)]
     assert _last_words(app, "shelves.saved").endswith(
-        ", changing what 1 winner picked in a show on now"
+        ", confirmed after being shown 1 spot winners may have picked in a show on now"
     )
 
 

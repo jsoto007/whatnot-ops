@@ -61,6 +61,12 @@ export function ShelfBoard({ onExit }: { onExit: () => void }) {
         </div>
         <div className="bp-live-actions">
           {seconds !== null && <span className="bp-live-age">{seconds < 60 ? `UPDATED ${seconds} S AGO` : `UPDATED ${Math.round(seconds / 60)} MIN AGO`}</span>}
+          {/* A board that stops counting mid-show must say so, not keep old numbers quietly. */}
+          {q.isError && q.data && (
+            <span className="bp-tally over" role="alert">
+              NOT UPDATING: these counts are old
+            </span>
+          )}
           {[
             ['low', tally('low')],
             ['gone', tally('gone')],

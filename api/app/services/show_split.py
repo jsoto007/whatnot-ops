@@ -492,7 +492,10 @@ def _last_chat(show_id: int) -> datetime | None:
 
 def _carry_settings(show: Show, part: Show) -> None:
     """The shelf layout and selling way in use go on in the second show, unless its Whatnot
-    show has its own (a shelf code must not stop naming a product mid-show)."""
+    show has its own (a shelf code must not stop naming a product mid-show). A second show
+    still on now then takes the shop's shelves as they stand (`shelf_layouts.follow`): every
+    show uses them until a person changes them, and the first show's copy, once it was over,
+    stopped following them."""
     from . import sale_mode, shelf_layouts, shelves
 
     source = shelves._sources([show.id]).get(show.id)
@@ -502,6 +505,7 @@ def _carry_settings(show: Show, part: Show) -> None:
     if chosen and not sale_mode.of_show(part)[1]:
         db.session.add(ShowSaleMode(show_id=part.id, mode=mode))
     db.session.flush()
+    shelf_layouts.follow(part)
 
 
 def _move_whatnot_questions(show: Show, part: Show, d: Decision, was: int | None) -> None:

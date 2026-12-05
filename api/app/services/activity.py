@@ -655,11 +655,13 @@ UNKNOWN = "Made a change"
 
 
 def _picks_changed(d: dict) -> str:
-    """A save the person confirmed after being shown the winners' picks it changes."""
+    """A save the person confirmed after being shown the spots it changes that winners may have
+    picked (a spot two winners typed is one; with a laptop's clock out, every changed spot)."""
     n = int(d.get("picksChanged", 0))
     if not n:
         return ""
-    return f", changing what {'1 winner' if n == 1 else f'{n} winners'} picked in a show on now"
+    spots = "1 spot" if n == 1 else f"{n} spots"
+    return f", confirmed after being shown {spots} winners may have picked in a show on now"
 
 
 def _copied(d: dict) -> str:
