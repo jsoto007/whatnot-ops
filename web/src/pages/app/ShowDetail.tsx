@@ -81,7 +81,7 @@ export function ShowDetail() {
       <p>
         <Link to="/app/shows">← Shows</Link>
       </p>
-      <div className="page-head">
+      <div className="page-head show-head">
         <div>
           <h2>
             {s ? fmtLongDate(s.date) : 'Show'} {t?.live && <span className="live-pill">Live</span>}
