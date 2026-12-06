@@ -20,6 +20,10 @@
   gap: 24px;
   min-width: 0;
 }
+/* The board runs as wide as the window beside the menu, so a bigger window shows more units at
+   once. Only here: every other page keeps the app's --content-max. */
+.content:has(> .blueprint) { max-width: none; }
+.main-col:has(> .content > .blueprint) .site-footer { max-width: none; }
 /* :where() keeps these resets weaker than any class below (a button's own size and weight win). */
 :where(.blueprint) button { font: inherit; cursor: pointer; }
 .blueprint a { color: var(--shelf-accent); }
