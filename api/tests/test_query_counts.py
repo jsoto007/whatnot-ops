@@ -76,6 +76,7 @@ def measure(client, count_statements, url):
         "/api/inventory",
         "/api/dashboard/shows/{show}",
         "/api/shows/{show}/sales",
+        "/api/shows/{show}/pulse",
         "/api/review",
         "/api/dashboard",
         # The Orders page: its shows, and one show's buyers in their tabs.
