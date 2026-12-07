@@ -14,6 +14,7 @@ from ..models import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleItem,
     Show,
     Sku,
     WhatnotShow,
@@ -388,6 +389,10 @@ def sales(show_id: int):
             selectinload(Sale.sku).selectinload(Sku.product),
             selectinload(Sale.event).selectinload(ParsedEvent.message),
             selectinload(Sale.show),
+            # Each sale's products and its buyer's order status: "Change product" is offered
+            # from this list exactly as the Orders page offers it.
+            selectinload(Sale.open_items).selectinload(SaleItem.sku).selectinload(Sku.product),
+            selectinload(Sale.order),
         )
         .order_by(Sale.id)
     ).all()

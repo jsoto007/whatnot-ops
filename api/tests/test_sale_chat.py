@@ -352,3 +352,23 @@ def test_naming_scales_past_the_regex_cache():
     assert hits == sum(
         len({f"buyer{i % 700:04d}", f"buyer{(i * 7) % 600:04d}"} & every) for i in range(5000)
     )
+
+
+def test_the_show_sales_carry_each_products_and_the_buyers_order_status(app, client, world):
+    """The show page offers "Change product" from this list as Orders does: it needs every
+    product of the sale and the status of the buyer's order."""
+    from app.models import Order, OrderStatus
+
+    say_at(app, world["show"], [(0, "", win("bob"), "player")])
+    run(app, world["show"])
+    _owner_client(app, client, world)
+    url = f"/api/shows/{world['show']}/sales"
+    [s] = client.get(url).get_json()["sales"]
+    assert s["sku"] and [p["sku"]["id"] for p in s["products"]] == [s["sku"]["id"]]
+    assert s["orderStatus"] not in (None, "shipped")
+    with app.app_context():
+        o = db.session.get(Order, s["orderId"])
+        o.status = OrderStatus.shipped
+        db.session.commit()
+    [s] = client.get(url).get_json()["sales"]
+    assert s["orderStatus"] == "shipped"
