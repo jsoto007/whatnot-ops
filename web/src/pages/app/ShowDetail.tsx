@@ -10,6 +10,7 @@ import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format
 import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
 import { ProductPicker } from '../../components/ProductPicker'
 import { useDebounced } from '../../lib/useDebounced'
+import { useShowPulse } from '../../lib/useShowPulse'
 import { Kpis, Tally, TopLists } from './Dashboard'
 import { Reconcile } from './Reconcile'
 import { WhatnotRecap } from './WhatnotNumbers'
@@ -62,6 +63,7 @@ export function ShowDetail() {
   const show = useQuery({ queryKey: ['show', id], queryFn: () => apiGet<{ show: Show; stats: ParseStats; clockProblems?: ClockProblem[]; noShelves?: boolean; laptopNeeded?: boolean; liveGaps?: LiveGap[]; split?: ShowSplit | null }>(`/api/shows/${id}`) })
   const dash = useQuery({ queryKey: ['show-dashboard', id], queryFn: () => apiGet<{ tiles: ShowTiles; topBuyers: TopBuyer[]; topSkus: TopSku[]; winnersWithoutPurchase: WalkAway[]; whatnot?: WhatnotRecapData | null }>(`/api/dashboard/shows/${id}`) })
   const sales = useQuery({ queryKey: ['sales', id], queryFn: () => apiGet<{ sales: Sale[] }>(`/api/shows/${id}/sales`) })
+  useShowPulse(id) // a new win or a changed sale refetches the three reads above, no reload
   const parse = useMutation({ mutationFn: () => api<ParseStats>('POST', `/api/shows/${id}/parse`), onSuccess: () => invalidateSales(qc) })
   const aiAudit = useMutation({ mutationFn: () => api<ParseStats>('POST', `/api/shows/${id}/ai-audit`), onSuccess: () => invalidateSales(qc) })
 

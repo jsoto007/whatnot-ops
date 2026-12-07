@@ -67,7 +67,7 @@ def test_mark_moves_with_the_winnings_and_only_then(app, world, client, sign_in)
     assert pulse(client, world["show"]).get_json()["mark"] == first  # back to no sales
 
 
-def test_mark_moves_when_a_product_changes_and_when_chat_is_parsed(app, world, client, sign_in):
+def test_mark_moves_when_chat_is_parsed_into_a_win(app, world, client, sign_in):
     from tests.test_pipeline import run
 
     sign_in(world["org"])
