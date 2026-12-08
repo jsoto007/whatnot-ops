@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select, true
 
 from ..db import db
-from ..models import ParsedEvent, ReviewItem, Sale, SaleItem, Show, WhatnotShow
+from ..models import ParsedEvent, ReviewItem, ReviewStatus, Sale, SaleItem, Show, WhatnotShow
 from .whatnot import showend
 
 #: Chat arrived this recently: the show is live (the same rule as the show page's Live pill).
@@ -54,6 +54,8 @@ def mark(show: Show) -> str:
             func.count(),
             func.coalesce(func.max(ReviewItem.id), 0),
             func.max(ReviewItem.resolved_at),
+            # A question reopened keeps its id and its old `resolved_at`: the open count moves.
+            func.count().filter(ReviewItem.status == ReviewStatus.open),
         )
         .where(ReviewItem.show_id == show.id)
         .subquery()
@@ -72,6 +74,7 @@ def mark(show: Show) -> str:
             reviews.c[0],
             reviews.c[1],
             reviews.c[2],
+            reviews.c[3],
         )
         .select_from(sales)
         .join(items, one)

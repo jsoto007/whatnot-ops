@@ -3,7 +3,15 @@
 from datetime import UTC, datetime, timedelta
 
 from app.db import db
-from app.models import Organization, Sale, SaleStatus, Show, WhatnotShow
+from app.models import (
+    Organization,
+    ReviewItem,
+    ReviewStatus,
+    Sale,
+    SaleStatus,
+    Show,
+    WhatnotShow,
+)
 
 
 def pulse(client, show_id):
@@ -156,3 +164,25 @@ def test_polling_is_not_rate_limited(app, world, client, sign_in):
     sign_in(world["org"])
     for _ in range(150):  # more than a 4 s poll makes in 10 minutes from several tabs
         assert pulse(client, world["show"]).status_code == 200
+
+
+def test_mark_moves_when_a_question_is_reopened(app, world, client, sign_in):
+    # A reopened question keeps its id and its old resolved_at; the open count still moves.
+    sign_in(world["org"])
+    with app.app_context():
+        item = ReviewItem(
+            organization_id=world["org"],
+            show_id=world["show"],
+            reason="unmatched_item",
+            summary="Which product?",
+            status=ReviewStatus.resolved,
+            resolved_at=datetime.now(UTC),
+        )
+        db.session.add(item)
+        db.session.commit()
+        item_id = item.id
+    resolved = pulse(client, world["show"]).get_json()["mark"]
+    with app.app_context():
+        db.session.get(ReviewItem, item_id).status = ReviewStatus.open
+        db.session.commit()
+    assert pulse(client, world["show"]).get_json()["mark"] != resolved
