@@ -32,3 +32,12 @@ export function invalidateShelves(qc: QueryClient) {
   const keys = new Set(['show', 'review'])
   return qc.invalidateQueries({ predicate: (q) => keys.has(String(q.queryKey[0])) || (q.queryKey[0] === 'shelves' && q.queryKey[1] !== 'shop') })
 }
+
+/**
+ * A show's winnings changed while its page was open (`useShowPulse`): the page's own reads for
+ * that show, and nothing else. Never the pulse itself, never another show's keys.
+ */
+export function invalidateShowPage(qc: QueryClient, showId: string) {
+  const keys = new Set(['show', 'show-dashboard', 'sales', 'events'])
+  return qc.invalidateQueries({ predicate: (q) => keys.has(String(q.queryKey[0])) && q.queryKey[1] === showId })
+}

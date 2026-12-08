@@ -31,6 +31,7 @@ from ..services import (
     shelf_layouts,
     shelves,
     show_merge,
+    show_pulse,
 )
 from ..services.whatnot import WhatnotError, connection, showend
 from ..services.whatnot import catalog as whatnot_catalog
@@ -226,6 +227,17 @@ def get_show(show_id: int):
             "liveGaps": _live_gaps(show),
         }
     )
+
+
+@bp.get("/<int:show_id>/pulse")
+@require("shows.view")
+def get_pulse(show_id: int):
+    """Is the show on now, and did its winnings change? A few cheap reads, no writes: the show
+    page polls it (`web/src/lib/useShowPulse.ts`). Not `heavy`: it is meant to be hit often."""
+    show = _show_or_404(show_id)
+    if show is None:
+        return jsonify({"error": "show not found"}), 404
+    return jsonify(show_pulse.pulse(show))
 
 
 @bp.post("/<int:show_id>/parse")
