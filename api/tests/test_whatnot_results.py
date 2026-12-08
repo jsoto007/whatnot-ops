@@ -420,7 +420,13 @@ def test_a_report_request_writes_its_times_the_way_whatnot_accepts(app, shop):
 def test_the_ledger_pages_and_who_may_see_them(app, client, shop, sign_in):
     read(app, shop, orders=False)
     show = shop["wshow"]
-    report(app, shop, [earnings("t-1", "1001", show, "21.97", "25.00", "2.00", "1.03")])
+    # Dated an hour ago, never on a fixed day: "recent" is the last 30 days, and a fixed date
+    # ages out of it (this test went red at 03:10 UTC on 2026-12-08, the helper's date + 30 d).
+    hour_ago = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    line_ = earnings(
+        "t-1", "1001", show, "21.97", "25.00", "2.00", "1.03", transaction_completed_at_utc=hour_ago
+    )
+    report(app, shop, [line_])
     h = sign_in(shop["org"], role="viewer")
     got = client.get("/api/whatnot/ledger").get_json()
     assert got["connected"] is True and got["lines"] == 1 and got["building"] is False
