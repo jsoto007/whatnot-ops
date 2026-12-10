@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from ...db import db
 from ...models import (
     ChatMessage,
+    Sale,
     Show,
     WhatnotConnection,
     WhatnotEvent,
@@ -267,6 +268,77 @@ def tie(show: Show, whatnot_show_id: int | None, link: str | None) -> None:
     db.session.expire(show, ["whatnot_show_id", "whatnot_link", "updated_at"])
 
 
+# A recording whose address names a show the connected account does not list is called "on
+# another account" only once the show list was read this long after the recording began: a
+# show that has only just gone live may not be listed for a few minutes.
+OTHER_ACCOUNT_GRACE = timedelta(minutes=10)
+
+
+def _known_streams(org_id: int) -> set[str]:
+    return {
+        w.lower()
+        for w in db.session.scalars(
+            select(WhatnotShow.whatnot_id).where(WhatnotShow.organization_id == org_id)
+        )
+    }
+
+
+def _shows_read_at(org_id: int) -> datetime | None:
+    return db.session.scalar(
+        select(WhatnotSyncState.last_ok_at).where(
+            WhatnotSyncState.organization_id == org_id, WhatnotSyncState.resource == "shows"
+        )
+    )
+
+
+def other_accounts(org_id: int) -> list[Show]:
+    """Recent recordings whose own page address names a Whatnot show the connected account
+    does not list: the shop went live on another Whatnot account than the one this app
+    reads. Never for a link a person chose, a made show or a split. Only once the show list
+    was read `OTHER_ACCOUNT_GRACE` after the recording began (a brand-new show may not be
+    listed yet); derived on every read, nothing stored."""
+    if connection.active(org_id) is None:
+        return []
+    read = _shows_read_at(org_id)
+    if read is None:
+        return []
+    known = _known_streams(org_id)
+    recordings = db.session.scalars(
+        select(Show).where(
+            Show.organization_id == org_id,
+            Show.started_at >= datetime.now(UTC) - RECENT_SHOWS,
+            Show.source_url.is_not(None),
+            Show.whatnot_link.is_distinct_from("manual"),
+            Show.whatnot_link.is_distinct_from("made"),
+            Show.whatnot_link.is_distinct_from(SPLIT),
+        )
+    ).all()
+    return [
+        r
+        for r in recordings
+        if (stream := _stream_of(r.source_url)) is not None
+        and stream not in known
+        and read >= r.started_at + OTHER_ACCOUNT_GRACE
+    ]
+
+
+def other_account(show: Show) -> bool:
+    return any(r.id == show.id for r in other_accounts(show.organization_id))
+
+
+def _holds_order_sales(rec: Show) -> bool:
+    """The recording holds a sale tied to a Whatnot order (any status: a cancelled one still
+    carries its order's history)."""
+    return (
+        db.session.scalar(
+            select(Sale.id)
+            .where(Sale.show_id == rec.id, Sale.external_order_id.is_not(None))
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def link_recordings(org_id: int) -> int:
     """Point each recent recording at the Whatnot show it is a recording of: the show its
     address names, else the show that was live while it was recording. A recording made on
@@ -315,7 +387,26 @@ def link_recordings(org_id: int) -> int:
     until = {id(ws): showend.passed(found[id(ws)], now) or now for ws in candidates}
     linked = 0
     sure: set[int] = set()  # Whatnot shows a recording is tied to by its own address
+    known = _known_streams(org_id)
     for rec in recordings:
+        stream = _stream_of(rec.source_url)
+        if stream is not None and stream not in known:
+            # Its own address names a show this account does not list (another Whatnot
+            # account's, or one not listed yet): never matched by the clock to some other
+            # show. If the show is listed later its address ties it (below). A person's link,
+            # a made show and a split are not here. A clock tie made earlier is undone (the
+            # address says it is not that show), but never while the recording holds a sale
+            # made from or tied to a Whatnot order: untied, that paid sale would be left on a
+            # recording of another show while the tied show's own made show takes its buyer's
+            # giveaways (one buyer, two boxes). Such a recording keeps its tie; the show page
+            # still says it is another account's (`other_accounts`) and a person decides.
+            if (
+                rec.whatnot_link == "auto"
+                and rec.whatnot_show_id is not None
+                and not _holds_order_sales(rec)
+            ):
+                tie(rec, None, None)
+            continue
         # Its address names a stream: only that stream's show, or one nobody recorded.
         elsewhere = _stream_of(rec.source_url) is not None
         rec_start, rec_end = _recording_window(rec)

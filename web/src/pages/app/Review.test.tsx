@@ -196,6 +196,22 @@ test('a winner who typed a shelf spot gets that product suggested, not remembere
   expect(posts[0]!.body).toEqual({ action: 'assign_sku', skuId: 4, remember: false })
 })
 
+test('a refund Whatnot made is answered by cancelling the win or packing it anyway, never ignored', async () => {
+  const standing = { id: 50, item: 'Red bundle', status: 'paid', sku: { id: 1, code: 'RED', name: '', productName: 'Red bundle' } } as Sale
+  const refund = { ...item, reason: 'order_refunded', summary: "Whatnot refunded $12.00 on made_up_ann's win of Red bundle. Do not pack it until someone checks.", sale: standing }
+  const posts = mount([refund], '/app/review/3')
+  const card = await screen.findByTestId('review-7')
+  expect(card).toHaveTextContent('Refunded on Whatnot: check before packing')
+  expect(card).not.toHaveTextContent('order_refunded')
+  expect(screen.queryByRole('button', { name: 'Ignore' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel this win' }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toEqual({ url: '/api/review/7/resolve', body: { action: 'set_status', status: 'cancelled' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Pack it anyway' }))
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]!.body).toEqual({ action: 'pack_anyway' })
+})
+
 test('a card the stream showed declined is flagged: leave it to Whatnot, or close the sale if sure', async () => {
   const standing = { id: 50, item: 'Red bundle', status: 'paid', sku: { id: 1, code: 'RED', name: '', productName: 'Red bundle' } } as Sale
   const flag = { ...item, reason: 'decline_seen', summary: "Whatnot showed made_up_ann's card declined for 1 × Red bundle ($25.00).", sale: standing }

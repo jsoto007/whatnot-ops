@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, literal, select, union_all
 from sqlalchemy.orm import aliased
 
 from ..db import db
@@ -15,6 +15,7 @@ from ..models import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleGift,
     SaleStatus,
     Show,
     Sku,
@@ -23,6 +24,7 @@ from ..models import (
     WhatnotVariant,
 )
 from ..models.orders import FULFILLMENT
+from . import refunds
 
 STANDING = (SaleStatus.detected, SaleStatus.reserved, SaleStatus.paid, SaleStatus.fulfilled)
 # The order states Whatnot holds as paid (services/whatnot/orders.PAYMENT).
@@ -97,6 +99,26 @@ def to_pick_ids(sale_ids) -> set[int]:
 # Whatnot's word for an auction win (services/whatnot/orders.AUCTION): only an auction's
 # declined attempt can be paid on a retry here. "Buy it now" orders are left alone.
 _AUCTION = "auction"
+
+
+def buy_it_now_ids(sales) -> set[int]:
+    """The ids of these sales that Whatnot's own order says were bought with "Buy it now"
+    (its `transaction_type`, by the sale's `external_order_id`): one query for all of them,
+    for the screens' "Buy it now" word. Never stored on the sale."""
+    sales = [s for s in sales if s.external_order_id]
+    if not sales:
+        return set()
+    org_id = sales[0].organization_id
+    bought = set(
+        db.session.scalars(
+            select(WhatnotOrder.whatnot_id).where(
+                WhatnotOrder.organization_id == org_id,
+                WhatnotOrder.whatnot_id.in_({s.external_order_id for s in sales}),
+                WhatnotOrder.transaction_type == "buy_it_now",
+            )
+        )
+    )
+    return {s.id for s in sales if s.external_order_id in bought}
 
 
 def paid_on_retry(sales) -> dict[int, int]:
@@ -360,6 +382,8 @@ REVIEW_RANK = {
     "payment_declined": 2,
     "decline_seen": 3,  # the stream showed the card declined; Whatnot's order has not said yet
     "lot_won_twice": 4,  # the stream showed the lot won by two buyers
+    # Whatnot refunded the win: said first on the row, where the "Refunded" badge reads it.
+    "order_refunded": -1,
 }
 
 
@@ -574,6 +598,14 @@ _DOUBT = {
 }
 
 
+# Whatnot refunded a win of this order (`refunds`): nothing of the order goes in a box, or a
+# package, until a person has answered it in Review.
+REFUNDED_WORDS = (
+    "Whatnot refunded an item in this order. Do not pack or ship it until someone settles "
+    "it in Review: cancel the win, or pack it anyway."
+)
+
+
 def in_doubt(order: Order) -> str | None:
     """Why nothing of this order goes in a box yet, or None. One of its standing sales has
     an open question only Whatnot's order (or a person) can answer: the stream showed its
@@ -684,6 +716,8 @@ def advance(
         raise OrderError("every item must be paid before fulfilment (see Review)")
     if new_status in _FORWARD.get(order.status, ()) and (why := in_doubt(order)) is not None:
         raise OrderError(_DOUBT[why])
+    if new_status in _FORWARD.get(order.status, ()) and refunds.held(order):
+        raise OrderError(REFUNDED_WORDS)
     now = datetime.now(UTC)
     order.status = new_status
     if new_status is OrderStatus.picking:
@@ -738,16 +772,49 @@ def pick_list(show: Show) -> list[dict]:
     from . import sale_items
 
     line = sale_items.lines()  # a win with two products pulls two products
-    rows = db.session.execute(
-        select(Sku, func.sum(line.c.quantity), func.count(func.distinct(Sale.order_id)))
-        .join(line, line.c.sku_id == Sku.id)
+    # A gift (services/sale_gifts.py) is pulled from the shelf like any product: its own rows
+    # beside the win's products, whatever the win's payment, counted apart in `gifts`.
+    items = (
+        select(
+            line.c.sale_id.label("sale_id"),
+            line.c.sku_id.label("sku_id"),
+            line.c.quantity.label("quantity"),
+            literal(0).label("gift"),
+        )
         .join(Sale, Sale.id == line.c.sale_id)
+        .where(Sale.status.in_((SaleStatus.paid, SaleStatus.fulfilled)))
+    )
+    gifts = (
+        select(
+            SaleGift.sale_id.label("sale_id"),
+            SaleGift.sku_id.label("sku_id"),
+            SaleGift.quantity.label("quantity"),
+            SaleGift.quantity.label("gift"),
+        )
+        .join(Sale, Sale.id == SaleGift.sale_id)
+        .where(SaleGift.closed_at.is_(None), Sale.status.in_(STANDING))
+    )
+    pulled = union_all(items, gifts).subquery("pulled")
+    rows = db.session.execute(
+        select(
+            Sku,
+            func.sum(pulled.c.quantity),
+            func.count(func.distinct(Sale.order_id)),
+            func.sum(pulled.c.gift),
+        )
+        .join(pulled, pulled.c.sku_id == Sku.id)
+        .join(Sale, Sale.id == pulled.c.sale_id)
         .join(Order, Order.id == Sale.order_id)
         .where(
             Sale.show_id == show.id,
-            Sale.status.in_((SaleStatus.paid, SaleStatus.fulfilled)),
             Order.status.in_(
                 (OrderStatus.open, OrderStatus.paid, OrderStatus.picking, OrderStatus.packed)
+            ),
+            # A win Whatnot refunded is not pulled until a person has answered it.
+            ~exists().where(
+                ReviewItem.sale_id == Sale.id,
+                ReviewItem.status == ReviewStatus.open,
+                ReviewItem.reason == refunds.REASON,
             ),
         )
         .group_by(Sku.id)
@@ -761,8 +828,10 @@ def pick_list(show: Show) -> list[dict]:
             "variant": sku.name,
             "quantity": int(q),
             "orders": int(n),
+            # How many of `quantity` are gifts given with a win (never sold).
+            "gifts": int(gift),
         }
-        for sku, q, n in rows
+        for sku, q, n, gift in rows
     ]
 
 
@@ -773,6 +842,8 @@ def to_pick(show: Show) -> list[dict]:
     from . import rules
 
     sales = to_pick_sales(Sale.show_id == show.id)
+    refunded = refunds.held_sale_ids(s.id for s in sales)
+    sales = [s for s in sales if s.id not in refunded]
     asked: dict[int, tuple[int, dict | None]] = {}
     if sales:
         for sale_id, review_id, proposal in db.session.execute(

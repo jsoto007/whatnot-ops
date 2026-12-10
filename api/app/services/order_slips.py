@@ -33,7 +33,7 @@ with Auction Date, Auction Number, Username, Product Checklist, Gift and Notes (
 import re
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from ..db import db
@@ -46,16 +46,28 @@ from ..models import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleGift,
     SaleItem,
     SaleStatus,
     Show,
     Sku,
     WhatnotLot,
+    WhatnotShipment,
     WhatnotShow,
 )
-from . import giveaways, order_board, rules, sale_chat, sale_items, shipments
+from . import (
+    giveaways,
+    order_board,
+    refunds,
+    rules,
+    sale_chat,
+    sale_gifts,
+    sale_items,
+    shipments,
+)
 from .orders import STANDING, settled_unnamed_ids
 from .whatnot import connection, watch
+from .whatnot.shipping import _ships
 
 NO_PICK = "No Pick"
 # The Review reason `pipeline.set_sale_status` opens when a paid win is cancelled or declined
@@ -207,6 +219,50 @@ def _said(lines: list[dict]) -> tuple[list[str], int]:
     return kept, len(said) - len(kept)
 
 
+BOX_SIZE = 4
+
+
+def slip_boxes(rows: list, packages: list | None = None) -> list[list]:
+    """A buyer's rows grouped into boxes. The owner's rule: follow Whatnot when it split the
+    buyer, else every `BOX_SIZE`. `packages` holds each row's Whatnot package (parcel id; None
+    when the row is in none that ships, or nothing is known). With two or more distinct
+    packages, one box per package in package (shipment id) order, each with its rows in win
+    order, the rows in no package together in a last box. Otherwise one box up to `BOX_SIZE`
+    rows, else consecutive chunks of `BOX_SIZE`. The one place to change how boxes are cut.
+
+    A gift given with a win (a `kind == "gift"` row with `giftOf`) is a row like any item and
+    goes in its win's box, never cut away from it; a giveaway row belongs to no win and is an
+    item of its own. In the every-`BOX_SIZE` cut Javier chose "Fill to 4, allow 5"
+    (2026-12-07): a win and its gifts form one unit that joins the current box while that box
+    holds fewer than `BOX_SIZE` rows, so a box may end with 5 (or more for a win with several
+    gifts); a new box starts only once the current one holds `BOX_SIZE` or more. In package
+    mode a gift carries its win's package (set where the gift row is made), so it lands in the
+    win's box and no extra box appears for it."""
+    keys = packages if packages is not None and len(packages) == len(rows) else [None] * len(rows)
+    named = sorted({k for k in keys if k is not None})
+    if len(named) >= 2:
+        boxes = [[r for r, k in zip(rows, keys, strict=True) if k == n] for n in named]
+        rest = [r for r, k in zip(rows, keys, strict=True) if k is None]
+        return boxes + ([rest] if rest else [])
+    if len(rows) <= BOX_SIZE:
+        return [list(rows)]
+    units: list[list] = []
+    for r in rows:
+        # Only a gift given WITH a win (`giftOf`, `sale_gifts`) joins its win's unit. A
+        # giveaway row (Whatnot's, or one read from chat) belongs to no win: an item of its own.
+        if isinstance(r, dict) and r.get("giftOf") is not None and units:
+            units[-1].append(r)
+        else:
+            units.append([r])
+    boxes: list[list] = []
+    for unit in units:
+        if boxes and len(boxes[-1]) < BOX_SIZE:
+            boxes[-1].extend(unit)
+        else:
+            boxes.append(list(unit))
+    return boxes
+
+
 _GIVEAWAY = re.compile(r"give\s*-?\s*away|gift", re.I)
 
 
@@ -220,6 +276,7 @@ def _ready(b: dict) -> bool:
         b["orderStatus"] == OrderStatus.paid.value
         and not b["needsReview"]
         and not b.get("cardInDoubt")
+        and not b.get("refunded")
         and all(r["onWhatnot"] for r in b["rows"] if r["kind"] == "sale")
     )
 
@@ -230,6 +287,7 @@ def _packable(b: dict) -> bool:
     return (
         not b["needsReview"]
         and not b.get("cardInDoubt")
+        and not b.get("refunded")
         and all(r["onWhatnot"] for r in b["rows"] if r["kind"] == "sale")
     )
 
@@ -308,6 +366,22 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
     whatnot = shipments.for_show(show)
     lots = whatnot["lots"] if whatnot else []
     unit_priced = whatnot["unitPriced"] if whatnot else set()
+    # Which of Whatnot's packages each lot is in: only a parcel that ships is a package (a
+    # cancelled one is none). One query for the show.
+    parcel_ids = {lot.shipment_id for lot in lots}
+    ships = (
+        {
+            sid
+            for sid, status in db.session.execute(
+                select(WhatnotShipment.id, WhatnotShipment.api_status).where(
+                    WhatnotShipment.id.in_(parcel_ids)
+                )
+            )
+            if _ships(status)
+        }
+        if parcel_ids
+        else set()
+    )
     matched = match_lots(lots, list(sales)) if lots else {}
     used = {s.id for s in matched.values()}
     # Whatnot's order for a win the host declined or cancelled after picking began still
@@ -375,6 +449,7 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
                     ),
                     "continued": not first,
                     "whatnotOrder": lot.whatnot_order_id,
+                    "package": lot.shipment_id if lot.shipment_id in ships else None,
                     "inApp": s is not None,
                     "onWhatnot": True,
                     **pick_chat(
@@ -414,14 +489,83 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
                     **pick_chat(chat.get(s.id, []), product, first),
                 }
             )
+    # The gifts a person gave with a win (services/sale_gifts.py): a product from stock, a
+    # "Gift" row right under its win, counted as an item like a giveaway row; never a price.
+    by_id = {s.id: s for s in sales}
+    for gift in db.session.scalars(
+        select(SaleGift)
+        .join(Sale, Sale.id == SaleGift.sale_id)
+        .where(
+            Sale.show_id == show.id,
+            Sale.status.in_(STANDING),
+            SaleGift.closed_at.is_(None),
+        )
+        .options(selectinload(SaleGift.sku).selectinload(Sku.product))
+        .order_by(SaleGift.id)
+    ):
+        sale = by_id.get(gift.sale_id)
+        if sale is None:
+            continue
+        rows = buyer(sale.buyer_username)["rows"]
+        at = next(
+            (
+                i
+                for i in range(len(rows) - 1, -1, -1)
+                if sale.id in (rows[i].get("saleId"), rows[i].get("giftOf"))
+            ),
+            None,
+        )
+        rows.insert(
+            len(rows) if at is None else at + 1,
+            {
+                "kind": "gift",
+                "saleId": None,
+                "giftOf": sale.id,  # the win it goes with: the next gift goes under this one
+                # Same parcel as its win, so it is in that box and never makes a box of its own.
+                "package": None if at is None else rows[at].get("package"),
+                "auction": "Gift",
+                "product": _sku_name(gift.sku),
+                "matched": True,
+                "giftCount": 0,
+                "priceCents": None,
+                "continued": False,
+                "whatnotOrder": None,
+                "inApp": True,
+                "onWhatnot": True,
+                "said": [],
+                "saidMore": 0,
+            },
+        )
+    taken_out_gifts = sale_gifts.left_in_box([s.id for s in closed_after_picking])
+    # A win whose own unit never was in the box: only its gift is to be taken out.
+    gift_only = (
+        set(
+            db.session.scalars(
+                select(ReviewItem.sale_id).where(
+                    ReviewItem.sale_id.in_([s.id for s in closed_after_picking]),
+                    ReviewItem.status == ReviewStatus.open,
+                    ReviewItem.reason == CLOSED_AFTER_PICKING,
+                    ReviewItem.proposal[sale_gifts.GIFTS_ONLY].as_boolean().is_(True),
+                )
+            )
+        )
+        if closed_after_picking
+        else set()
+    )
     for s in closed_after_picking:
         word = CLOSED[s.status]
+        left = taken_out_gifts.get(s.id)
         buyer(s.buyer_username)["rows"].append(
             {
                 "kind": "sale",
                 "saleId": None,  # nothing to edit: a closed win has no gifts to set
                 "auction": rules.lot_label(s.item_text, s.auction_type),
-                "product": f"{word.upper()}, take it out: {product_label(s)}",
+                "product": (
+                    f"{word.upper()}, take its gift out: {', '.join(left or [])}"
+                    if s.id in gift_only
+                    else f"{word.upper()}, take it out: {product_label(s)}"
+                    + (f" (and its gift: {', '.join(left)})" if left else "")
+                ),
                 "matched": True,
                 "giftCount": 0,
                 "priceCents": None,
@@ -480,24 +624,42 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
     seen = whatnot["buyers"] if whatnot else {}
     from .pipeline import DECLINE_SEEN, LOT_WON_TWICE
 
-    in_doubt = set(
-        db.session.scalars(
-            select(Sale.order_id)
-            .join(ReviewItem, ReviewItem.sale_id == Sale.id)
-            .where(
-                Sale.show_id == show.id,
-                Sale.status.in_(STANDING),
-                ReviewItem.status == ReviewStatus.open,
-                ReviewItem.reason.in_((DECLINE_SEEN, LOT_WON_TWICE)),
-            )
+    in_doubt: set[int] = set()
+    refunded_orders: set[int] = set()  # Whatnot refunded a win of these orders (`refunds`)
+    refunded_sales: set[int] = set()
+    for order_id, sale_id, reason in db.session.execute(
+        select(Sale.order_id, Sale.id, ReviewItem.reason)
+        .join(ReviewItem, ReviewItem.sale_id == Sale.id)
+        .where(
+            Sale.show_id == show.id,
+            Sale.status.in_(STANDING),
+            ReviewItem.status == ReviewStatus.open,
+            ReviewItem.reason.in_((DECLINE_SEEN, LOT_WON_TWICE, refunds.REASON)),
+            or_(ReviewItem.reason != refunds.REASON, Sale.status.in_(refunds.HOLDING)),
         )
-    )
+    ):
+        if reason == refunds.REASON:
+            refunded_sales.add(sale_id)
+            refunded_orders.add(order_id)
+        else:
+            in_doubt.add(order_id)
     slips = []
     for key, b in by_buyer.items():
         b["cardInDoubt"] = b["orderId"] in in_doubt
+        b["refunded"] = b["orderId"] in refunded_orders
+        for r in b["rows"]:
+            r["refunded"] = r.get("saleId") in refunded_sales
         # A row that says "take it out" is no item to pack.
         b["items"] = sum(1 for r in b["rows"] if not r.get("closed"))
         b["gifts"] = sum(r["giftCount"] for r in b["rows"])
+        # Which rows go in which box: [first, end) row positions, so the page slices `rows`.
+        cut = slip_boxes(b["rows"], [r.pop("package", None) for r in b["rows"]])
+        b["rows"] = [r for box in cut for r in box]
+        at = 0
+        b["boxes"] = []
+        for n, box in enumerate(cut, 1):
+            b["boxes"].append({"n": n, "of": len(cut), "from": at, "to": at + len(box)})
+            at += len(box)
         w = seen.get(key)
         # Whatnot's Shipments table for this buyer: None = not read yet, or not listed there.
         b["whatnot"] = (

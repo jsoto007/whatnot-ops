@@ -146,16 +146,17 @@ can differ on its own page):
    per Whatnot lot) with no "Send shipments" step on the laptop. The scraper still works and
    both feed the same tables.
 3. **Shipping** (Orders → pick the show → Shipping, or the show page → Shipping).
-   **One package and one label per buyer.** Whatnot keeps everything a buyer wins in one
-   bundle until its label is made; making the label closes the bundle. So:
+   **One label per Whatnot package** (Javier's call, 2026-12-07). Whatnot keeps what a buyer
+   wins in one bundle until its label is made, and splits a buyer into several packages itself
+   (by weight) or when the seller splits one in Seller Hub; each package has its own label,
+   and making it closes that package's bundle. So:
    - labels are made after the show ends, never during it;
-   - "Make N labels" asks Whatnot for the label of every buyer whose wins are all in one
-     open package (it says first what that closes; managers and owners only);
-   - a buyer in **two open packages** is called out ("combine them in Seller Hub first") and
-     is never sent for a label: the API cannot merge parcels, and two labels is the one
-     thing that must not happen;
+   - "Make N labels" asks Whatnot for the label of every open package that ships
+     (it says first what that closes; managers and owners only); a buyer in two open packages
+     gets two requests, one per shipment, each made once; "Print labels" prints one label per
+     package in the order of the slips (a buyer's packages by shipment id);
    - a parcel Whatnot is holding (a pending cancellation: **do not pack**) says so;
-   - a later win after the label exists is "a later win needs its own label";
+   - a later win after the label exists is another package, with its own label;
    - nobody is ready until the show's final orders and parcels were read after it ended
      ("Read again from Whatnot" reads both), so a last win is never left out of its bundle;
    - once that read is done, a buyer with a paid item that is in no parcel on Whatnot that
@@ -173,7 +174,7 @@ can differ on its own page):
      order whose payment is still being taken, an item in no parcel at all stays "not in a
      package on Whatnot yet" (the parcel may just not be read), and one only in a cancelled
      parcel leaves the buyer as they were ("the show is live", "waiting for the show's final
-     list"), never ready. Two open parcels is still "combine them" first;
+     list"), never ready. That holds for two open parcels too;
    - Whatnot may keep listing an item under the parcel it cancelled beside the one that took
      it: the item belongs to the parcel that ships, whichever is read last, and a parcel
      that does not ship never takes an item from one that does, as long as that parcel

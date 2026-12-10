@@ -86,6 +86,7 @@ MOVEMENT_SOURCE = {
     "import": "sheet import",
     "manual": "by hand",
     "giveaway": "giveaway",
+    "sale_gift": "gift",
 }
 
 
@@ -384,6 +385,8 @@ def _report(d: dict, _target: str) -> str:
 
 
 def _review_resolved(d: dict, _target: str) -> str:
+    if d.get("action") == "pack_anyway":
+        return "Packed a win anyway after Whatnot refunded it"
     return "Dismissed a review item" if d.get("action") == "dismiss" else ""
 
 
@@ -505,6 +508,42 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
         lambda d, t: (
             f"Took {_q(d['product'])} off {d.get('buyer', 'a buyer')}'s sale"
             + (" after picking had begun" if d.get("picked") else "")
+        ),
+    ),
+    "sale.gift_added": (
+        "Gave a gift with a sale",
+        lambda d, t: (
+            f"Gave {d.get('buyer', 'a buyer')} {_q(d['product'])} as a gift"
+            + (" after picking had begun" if d.get("picked") else "")
+        ),
+    ),
+    "sale.gift_changed": (
+        "Changed a gift",
+        lambda d, t: (
+            f"Changed {d.get('buyer', 'a buyer')}'s gift from {_q(d['from'])} to {_q(d['to'])}"
+            + (" after picking had begun" if d.get("picked") else "")
+        ),
+    ),
+    "sale.gift_removed": (
+        "Took a gift off a sale",
+        lambda d, t: (
+            f"Took the gift {_q(d['product'])} off {d.get('buyer', 'a buyer')}'s sale"
+            + (" after picking had begun" if d.get("picked") else "")
+        ),
+    ),
+    "sale.gift_released": (
+        "Gave back a held gift",
+        lambda d, t: (
+            f"Gave back {_q(d['product'])}, held for {d.get('buyer', 'a buyer')}'s declined card "
+            "for 30 days"
+            + (": it may be in the package, so it was not counted back" if d.get("boxed") else "")
+        ),
+    ),
+    "sale.gifts_moved": (
+        "Moved held gifts to the sale that was paid",
+        lambda d, t: (
+            f"Moved {d.get('count', 0)} held gift{'' if d.get('count') == 1 else 's'} to "
+            f"{d.get('buyer', 'a buyer')}'s paid sale"
         ),
     ),
     "show.shelves": (

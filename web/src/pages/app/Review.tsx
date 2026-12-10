@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
+import { GiftToggle } from '../../components/GiftToggle'
+import { giveGift, newRequestId } from '../../lib/gifts'
 import { Icon } from '../../components/Icon'
 import { SkuPicker } from '../../components/SkuPicker'
 import { api, apiGet, type PickFound, type Product, type ReviewItem, type Sku } from '../../lib/api'
 import { fmtLongDate, plural } from '../../lib/format'
-import { PAID_ON_RETRY_WORDS, pickWords, reviewSourceLabel } from '../../lib/labels'
+import { PAID_ON_RETRY_WORDS, giftGivenWords, pickWords, reviewSourceLabel } from '../../lib/labels'
 import { groupByShow, NO_SHOW, reasonKey, type ShowGroup } from '../../lib/reviewGroups'
 import { invalidateSales } from '../../lib/invalidate'
 
@@ -41,6 +43,8 @@ const REASON_LABEL: Record<string, string> = {
   orders_left_out: 'Whatnot orders left out',
   recording_two_shows: 'One recording, two shows',
   won_after_shipping: 'Won after the order shipped',
+  order_refunded: 'Refunded on Whatnot: check before packing',
+  refunded_after_shipping: 'Refunded after the order shipped',
 }
 const ACTION_LABEL: Record<string, string> = {
   assign_sku: 'Assign the suggested SKU',
@@ -226,6 +230,22 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
   // remembering it is the person's choice, never the default.
   const [remember, setRemember] = useState(!item.shelf && canRemember && item.sale?.saleMode !== 'winners_pick')
   const [error, setError] = useState<string | null>(null)
+  // The 🎁 button: the chosen product is given as a gift with this win instead of naming it (the
+  // question stays open: the win still needs its own product).
+  const [gift, setGift] = useState(false)
+  const [gave, setGave] = useState<string | null>(null)
+  const giftRequest = useRef(newRequestId())
+  const giveIt = useMutation({
+    mutationFn: () => giveGift(item.sale!.id, Number(skuId), giftRequest.current),
+    onSuccess: async (r) => {
+      const sku = skus.find((k) => String(k.id) === skuId)
+      setGave(giftGivenWords(sku ? `${sku.productName} ${sku.name}`.trim() : 'The product', item.sale!.buyer, r.picked))
+      giftRequest.current = newRequestId() // the next gift is another request
+      setSkuId('')
+      await onDone()
+    },
+    onError: (e) => setError((e as Error).message),
+  })
   const resolve = useMutation({
     mutationFn: (body: Record<string, unknown>) => api('POST', `/api/review/${item.id}/resolve`, body),
     onSuccess: onDone,
@@ -281,13 +301,23 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
               <span className="sku-label">SKU</span>
               <SkuPicker skus={skus} value={skuId} onChange={setSkuId} label={`SKU for review ${item.id}`} />
             </div>
-            {item.reason === 'unmatched_item' && canRemember && (
+            {item.sale && <GiftToggle on={gift} onChange={setGift} disabled={giveIt.isPending} />}
+            {gave && (
+              <p className="small" role="status" data-testid="gift-given">
+                {gave}
+              </p>
+            )}
+            {item.reason === 'unmatched_item' && canRemember && !gift && (
               <label className="field check">
                 <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> <span>remember this name</span>
               </label>
             )}
-            <button className="btn primary" disabled={!skuId || resolve.isPending} onClick={() => resolve.mutate({ action: 'assign_sku', skuId: Number(skuId), remember })}>
-              Use this SKU
+            <button
+              className="btn primary"
+              disabled={!skuId || resolve.isPending || giveIt.isPending}
+              onClick={() => (gift ? giveIt.mutate() : resolve.mutate({ action: 'assign_sku', skuId: Number(skuId), remember }))}
+            >
+              {gift ? 'Add as a gift' : 'Use this SKU'}
             </button>
           </>
         )}
@@ -351,6 +381,20 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
             </button>
           </>
         )}
+        {/* Whatnot refunded the win: cancel it (stock goes back), or pack it anyway when the refund
+            was only for shipping or a discount. No "Ignore": either answer says why the box moves. */}
+        {item.reason === 'order_refunded' && (
+          <>
+            {!!item.sale && ['detected', 'reserved', 'paid'].includes(item.sale.status) && (
+              <button className="btn primary" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'set_status', status: 'cancelled' })} data-testid="cancel-refunded">
+                Cancel this win
+              </button>
+            )}
+            <button className="btn" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'pack_anyway' })} data-testid="pack-anyway">
+              Pack it anyway
+            </button>
+          </>
+        )}
         {!!item.proposal?.action && item.proposal.action !== 'none' && item.proposal.action !== 'dismiss' && (
           <button className="btn primary" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'apply_proposal' })} data-testid="apply-proposal">
             {pick ? "Use the winner's pick" : 'Apply suggestion'}
@@ -358,7 +402,7 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
         )}
         {/* A win paid on Whatnot with its product to pick is named here or nowhere: no "Ignore"
             (it left the order open for good). Every other item keeps it. */}
-        {!mustName && (
+        {!mustName && item.reason !== 'order_refunded' && (
           <button className="btn" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'dismiss' })}>
             {item.reason === 'payment_declined' ? 'Keep declined' : item.reason === 'decline_seen' || item.reason === 'lot_won_twice' ? 'Leave it to Whatnot' : item.reason === 'order_declined' || item.reason === 'orders_left_out' || item.reason === 'recording_two_shows' ? 'Got it' : 'Ignore'}
           </button>

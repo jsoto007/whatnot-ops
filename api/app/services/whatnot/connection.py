@@ -346,4 +346,8 @@ def status(org_id: int) -> dict:
             .where(WhatnotEvent.organization_id == org_id, WhatnotEvent.status == "queued")
         )
         out["webhooks"]["waiting"] = waiting or 0
+        from . import sync
+
+        # Recent recordings of shows another Whatnot account than this one went live on.
+        out["otherAccountRecordings"] = len(sync.other_accounts(org_id))
     return out

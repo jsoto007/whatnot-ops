@@ -114,7 +114,7 @@ const products: Product[] = [
 
 /** The server's tab rule (`order_board.tab_of`) for these fixtures: anything open, cancelled or
  *  with a question that holds the box waits in Need review. */
-const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice', 'possible_duplicate', 'no_payment_record']
+const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice', 'possible_duplicate', 'no_payment_record', 'order_refunded']
 const tabOf = (o: Order): BoardTab =>
   o.status === 'shipped' ? 'shipped' : o.status === 'open' || o.status === 'cancelled' || (o.sales ?? []).some((s) => s.review && HOLDS.includes(s.review.reason)) ? 'review' : 'pack'
 const buyerOf = (o: Order, over: Partial<BoardBuyer> = {}): BoardBuyer => ({
@@ -670,4 +670,59 @@ test('"Hide cancelled orders" keeps a cancelled buyer whose giveaway still needs
   } finally {
     localStorage.removeItem('wn.ordersHideCancelled')
   }
+})
+
+test('an item bought with Buy it now says so on its row', async () => {
+  const bought = order({
+    id: 90,
+    buyer: 'made_up_buyer',
+    status: 'paid',
+    verified: true,
+    sales: [sale({ buyer: 'made_up_buyer', orderId: 90, sku: RED, item: 'Sticker pack', lot: null, status: 'paid', saleType: 'buy_it_now' })],
+  })
+  mount(undefined, '/app/orders?view=pack', [bought])
+  const row = await screen.findByTestId('order-made_up_buyer')
+  expect(within(row).getByTestId('buy-now')).toHaveTextContent('Buy it now')
+})
+
+test('a win Whatnot refunded wears a Refunded badge on its row and says the box is held', async () => {
+  const refunded = sale({ buyer: 'made_up_refund', orderId: 60, sku: RED, item: '$1 BEAUTY PULLS #540', lot: 540, status: 'paid', review: { id: 40, reason: 'order_refunded' } })
+  const fine = sale({ buyer: 'made_up_fine', orderId: 61, sku: RED, item: '$1 BEAUTY PULLS #541', lot: 541, status: 'paid' })
+  mount(undefined, '/app/orders?view=review', [
+    order({ id: 60, buyer: 'made_up_refund', status: 'paid', verified: true, sales: [refunded] }),
+    order({ id: 61, buyer: 'made_up_fine', status: 'paid', verified: true, sales: [fine] }),
+  ])
+  const row = await screen.findByTestId('order-made_up_refund')
+  expect(within(row).getByTestId('refunded-made_up_refund')).toHaveTextContent('Refunded')
+  expect(within(row).getByTestId('refunded-note-made_up_refund')).toHaveTextContent('do not pack it until someone checks in Review')
+  expect(row).not.toHaveTextContent('order_refunded')
+})
+
+test('a win’s gifts show on its row with 🎁, a gift can be given from the menu, and one taken off', async () => {
+  const BLUE = { id: 8, code: 'BB-01', name: '', productName: 'Beauty Blind Bag' }
+  const gifted: Order[] = [
+    order({
+      id: 8,
+      buyer: 'gift_buyer_1',
+      status: 'paid',
+      verified: true,
+      sales: [sale({ buyer: 'gift_buyer_1', orderId: 8, sku: RED, item: '$1 BEAUTY PULLS #540', lot: 540, status: 'paid', paidAt: '2026-11-08T03:14:00Z', giftItems: [{ id: 91, sku: BLUE }] })],
+    }),
+  ]
+  mount(undefined, '/app/orders?view=pack', gifted)
+  const row = await screen.findByTestId('order-gift_buyer_1')
+  expect(within(row).getByTestId('gift-line')).toHaveTextContent('🎁')
+  expect(within(row).getByTestId('gift-line')).toHaveTextContent('Beauty Blind Bag')
+  // The win itself still reads as one product at its own price: a gift is no part of it.
+  expect(row).toHaveTextContent('1 × $1 Beauty Pulls')
+  fireEvent.click(within(row).getByRole('button', { name: 'More for gift_buyer_1' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Give a gift with lot #540/ }))
+  expect(await screen.findByRole('button', { name: 'Give as a gift' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(row).getByRole('button', { name: 'More for gift_buyer_1' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Take the gift off: Beauty Blind Bag/ }))
+  await waitFor(() => {
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls
+    expect(calls.some(([url, init]) => init?.method === 'DELETE' && url === `/api/orders/sales/${gifted[0]!.sales![0]!.id}/gift-items/91`)).toBe(true)
+  })
 })

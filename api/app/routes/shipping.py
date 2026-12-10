@@ -1,4 +1,4 @@
-"""Orders → Shipping: one package and one label per buyer for a show, from Whatnot."""
+"""Orders → Shipping: one label per Whatnot package for a show, from Whatnot."""
 
 from flask import Blueprint, Response, g, jsonify, request
 from sqlalchemy import select
@@ -6,7 +6,7 @@ from sqlalchemy import select
 from ..auth import require
 from ..db import db
 from ..models import Show, WhatnotShipment
-from ..services import audit, ratelimit
+from ..services import audit, ratelimit, refunds
 from ..services.orders import OrderError
 from ..services.whatnot import WhatnotError, shipping
 from ..services.whatnot import orders as whatnot_orders
@@ -168,7 +168,12 @@ def print_labels(show_id: int):
         user=g.u,
         target_type="show",
         target_id=show.id,
-        details={"printed": out["printed"], "failed": out["failed"], "left": out["left"]},
+        details={
+            "printed": out["printed"],
+            "failed": out["failed"],
+            "left": out["left"],
+            **({"heldForRefund": len(out["held"])} if out["held"] else {}),
+        },
     )
     db.session.commit()
     return Response(
@@ -180,6 +185,7 @@ def print_labels(show_id: int):
             "X-Labels-Printed": str(out["printed"]),
             "X-Labels-Failed": str(out["failed"]),
             "X-Labels-Left": str(out["left"]),
+            "X-Labels-Refunded": str(len(out["held"])),
         },
     )
 
@@ -193,6 +199,11 @@ def label(shipment_id: int):
     if row is None or row.organization_id != g.u.organization_id:
         return jsonify({"error": "package not found"}), 404
     ratelimit.per_user("label-print", g.u.id, PRINTS_PER_MIN, 60)
+    if refunds.held_for_shipment(row):
+        raise shipping.ShippingError(
+            "Whatnot refunded an item of this buyer's. Settle it in Review first "
+            "(cancel the win, or pack it anyway)."
+        )
     pdf, _ = shipping.label_pdf(row)
     shipping.mark_printed(row.organization_id, [row.id])  # "Print labels" skips it from now on
     audit.record(

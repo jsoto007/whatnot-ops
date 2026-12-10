@@ -1,4 +1,4 @@
-"""Shipments, labels and carrier status from Whatnot: one package and one label per buyer.
+"""Shipments, labels and carrier status from Whatnot: one label per Whatnot package.
 
 Against the in-memory fake (Whatnot's published API description); never the live API. In
 particular, that making a label closes the buyer's bundle is Whatnot's documented
@@ -249,26 +249,90 @@ def test_while_the_show_is_live_no_label_is_made(app, shop, sign_in, client):
 
 
 @pytest.mark.usefixtures("inline_jobs")  # needs the job to have run by the next line
-def test_a_buyer_split_over_two_open_packages_is_called_out_and_gets_no_label(
+def test_a_buyer_whatnot_split_over_two_open_packages_gets_a_label_for_each(
     app, shop, sign_in, client
 ):
+    """Javier's call, 2026-12-07: one label per Whatnot package. Not called out any more."""
     first = parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
-    parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
-    ok = parcel(shop, "kat.c", [order(shop, "kat.c", "Red bundle")])
+    second = parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    other = parcel(shop, "kat.c", [order(shop, "kat.c", "Red bundle")])
     read(app, shop)
     read_shipments(app, shop)
-    assert states(app, shop) == {"lani808": "split", "kat.c": "ready"}
+    assert states(app, shop) == {"lani808": "second", "kat.c": "ready"}
+    assert view(app, shop)["labelsToMake"] == 3
     h = sign_in(shop["org"], role="manager")
     r = client.post(f"/api/shipping/shows/{shop['show']}/labels", json={"confirm": True}, headers=h)
-    assert r.get_json()["requested"] == 1
-    assert shop["fake"].labels_requested == [ok["id"]]  # never one of the split buyer's
-    # Naming the split buyer changes nothing: two labels is what must not happen.
-    r = client.post(
-        f"/api/shipping/shows/{shop['show']}/labels",
-        json={"confirm": True, "buyers": ["lani808"]},
-        headers=h,
-    )
-    assert r.get_json()["requested"] == 0 and first["id"] not in shop["fake"].labels_requested
+    assert r.get_json()["requested"] == 3
+    assert sorted(shop["fake"].labels_requested) == sorted([first["id"], second["id"], other["id"]])
+    # Pressed again: each is claimed already, so none is asked for twice.
+    r = client.post(f"/api/shipping/shows/{shop['show']}/labels", json={"confirm": True}, headers=h)
+    assert r.get_json()["requested"] == 0
+    assert len(shop["fake"].labels_requested) == 3
+
+
+def test_a_retried_label_job_asks_for_no_package_twice(app, shop):
+    a = parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
+    b = parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    read(app, shop)
+    read_shipments(app, shop)
+    with app.app_context():
+        show = db.session.get(Show, shop["show"])
+        # The payload by hand: the job is run three times, as a retry would.
+        ids = [p["id"] for p in shipping.packages(show)["buyers"][0]["packages"] if p["askable"]]
+        assert len(ids) == 2
+        payload = {
+            "org_id": shop["org"], "shipment_ids": ids, "user_id": None, "show_id": show.id,
+        }  # fmt: skip
+        shipping.labels_job(payload)
+        shipping.labels_job(payload)
+        shipping.labels_job(payload)
+    assert sorted(shop["fake"].labels_requested) == sorted([a["id"], b["id"]])
+
+
+def test_one_package_labelled_and_one_not_asks_for_the_unlabelled_one_only(app, shop):
+    parcel(
+        shop, "lani808", [order(shop, "lani808", "Red bundle")],
+        status="label_generated", tracking="94",
+    )  # fmt: skip
+    parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    read(app, shop)
+    read_shipments(app, shop)
+    v = view(app, shop)
+    assert v["buyers"][0]["state"] == "second" and v["labelsToMake"] == 1
+    assert {p["status"]: p["askable"] for p in v["buyers"][0]["packages"]} == {
+        "label_generated": False,
+        "created": True,
+    }
+
+
+def test_two_open_packages_and_a_cancelled_one_are_two_labels(app, shop):
+    parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
+    parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    parcel(shop, "lani808", [], status="cancelled")
+    read(app, shop)
+    read_shipments(app, shop)
+    v = view(app, shop)
+    assert (v["buyers"][0]["state"], v["labelsToMake"]) == ("second", 2)
+
+
+def test_two_open_packages_wait_until_the_show_is_over(app, shop):
+    shop["fake"].shows[shop["wshow"]].update(status="live", ended_at=None)
+    parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
+    parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    read(app, shop)
+    read_shipments(app, shop)
+    v = view(app, shop)
+    assert (v["buyers"][0]["state"], v["labelsToMake"]) == ("wait", 0)
+
+
+def test_two_open_packages_with_one_on_hold_are_all_held(app, shop):
+    a = parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
+    parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
+    shop["fake"].set_shipment(a["id"], required_actions=["order_pending_cancellation"])
+    read(app, shop)
+    read_shipments(app, shop)
+    v = view(app, shop)
+    assert (v["buyers"][0]["state"], v["labelsToMake"]) == ("hold", 0)
 
 
 def test_a_package_whatnot_holds_back_is_not_labelled_and_says_why(app, shop):
@@ -441,8 +505,8 @@ def test_a_paid_item_whose_parcel_was_never_read_keeps_the_open_parcel_from_a_la
     assert v["labelsToMake"] == 0
 
 
-@pytest.mark.parametrize("state", ["hold", "pickup", "split"])
-def test_a_hold_a_pickup_or_a_split_still_comes_first_and_gets_no_label(app, shop, state):
+@pytest.mark.parametrize("state", ["hold", "pickup", "no_parcel"])
+def test_a_hold_a_pickup_or_two_open_parcels_still_come_first_and_gets_no_label(app, shop, state):
     """The order of the states is unchanged: what is said about the open parcel(s) wins over
     the item in a cancelled one, and none of them is offered a label."""
     s = cancelled_beside_open(app, shop)
@@ -451,6 +515,7 @@ def test_a_hold_a_pickup_or_a_split_still_comes_first_and_gets_no_label(app, sho
     elif state == "pickup":
         shop["fake"].set_shipment(s["id"], fulfillment_method="pickup")
     else:
+        # A second open parcel does not let the paid item in the cancelled one go unsaid.
         parcel(shop, "lani808", [order(shop, "lani808", LOT, 900)])
         read(app, shop)
     read_shipments(app, shop)
@@ -931,14 +996,14 @@ def test_a_win_whatnot_moved_into_a_cancelled_parcel_is_not_kept_in_the_open_one
     assert shop["fake"].labels_requested == []
 
 
-def test_two_open_parcels_are_still_split_with_an_item_in_no_parcel(app, shop):
+def test_two_open_parcels_get_no_label_while_an_item_is_in_no_parcel(app, shop):
     parcel(shop, "lani808", [order(shop, "lani808", "Red bundle")])
     parcel(shop, "lani808", [order(shop, "lani808", LOT, 700)])
     order(shop, "lani808", LOT, 900)  # in no parcel
     read(app, shop)
     read_shipments(app, shop)
     v = view(app, shop)
-    assert v["buyers"][0]["state"] == "split"
+    assert v["buyers"][0]["state"] == "no_parcel"
     assert v["labelsToMake"] == 0 and not any(p["askable"] for p in v["buyers"][0]["packages"])
 
 

@@ -285,3 +285,248 @@ def test_only_ready_holds_back_a_slip_that_still_needs_a_person(app, world):
     # The count the "Ready to pick" switch shows is the same whichever document is open.
     assert (everyone["ready"], ready["ready"]) == (1, 1)
     assert ready["totals"] == {"buyers": 1, "items": 1, "gifts": 0}
+
+
+# --- boxes: a buyer with more than 4 rows gets a slip per 4 rows -------------------------
+
+
+@pytest.mark.parametrize(
+    "n,sizes",
+    [(0, [0]), (1, [1]), (4, [4]), (5, [4, 1]), (8, [4, 4]), (9, [4, 4, 1]), (10, [4, 4, 2])],
+)
+def test_slip_boxes_cuts_consecutive_chunks_of_four(n, sizes):
+    rows = list(range(n))
+    boxes = order_slips.slip_boxes(rows)
+    assert [len(b) for b in boxes] == sizes
+    assert [r for b in boxes for r in b] == rows  # order kept, nothing lost
+
+
+def _wins(buyer, n):
+    return [win(buyer, f"Quick Hit {i}", "5.00") for i in range(1, n + 1)]
+
+
+@pytest.mark.parametrize("n,of", [(1, 1), (4, 1), (5, 2), (8, 2), (9, 3), (10, 3)])
+def test_a_big_buyer_is_cut_into_boxes_and_the_totals_do_not_change(app, world, n, of):
+    world["say"](app, _wins("jess88", n) + _wins("lani808", 1))
+    run(app, world["show"])
+    doc = build(app, world["show"])
+    b = next(s for s in doc["slips"] if s["username"] == "jess88")
+    assert len(b["rows"]) == n and b["items"] == n
+    assert [x["n"] for x in b["boxes"]] == list(range(1, of + 1))
+    assert {x["of"] for x in b["boxes"]} == {of}
+    assert b["boxes"][0]["from"] == 0 and b["boxes"][-1]["to"] == n
+    assert all(x["to"] - x["from"] <= 4 for x in b["boxes"])
+    assert all(a["to"] == c["from"] for a, c in zip(b["boxes"], b["boxes"][1:], strict=False))
+    # The cover is untouched: one line per buyer with their full totals.
+    assert doc["totals"] == {"buyers": 2, "items": n + 1, "gifts": 0}
+    assert {"username": "jess88", "items": n, "gifts": 0} in doc["summary"]
+
+
+def test_gift_rows_count_as_rows_in_a_box(app, world):
+    world["say"](app, _wins("jess88", 3) + [("", "jess88 won the giveaway!")] * 2)
+    run(app, world["show"])
+    b = build(app, world["show"])["slips"][0]
+    rows = b["rows"]
+    gifts = [r for r in rows if r["kind"] == "gift"]
+    assert len(rows) == 3 + len(gifts) and len(gifts) >= 1
+    last = b["boxes"][-1]["to"]
+    assert last == len(rows)
+    # A giveaway belongs to no win: an item of its own, so the plain every-4 cut applies
+    # ("Fill to 4, allow 5" is only for a win and the gifts given with it).
+    assert len(b["boxes"]) == (len(rows) + 3) // 4
+
+
+def test_only_pack_keeps_a_split_buyer_whole(app, world):
+    world["say"](app, _wins("jess88", 9))
+    run(app, world["show"])
+    with app.app_context():
+        show = db.session.get(Show, world["show"])
+        every = order_slips.build(show)["slips"]
+        packed = order_slips.build(show, only="pack")["slips"]
+    for slips in (every, packed):
+        for b in slips:
+            assert [x["n"] for x in b["boxes"]] == [1, 2, 3]
+    assert [b["username"] for b in packed] in ([], ["jess88"])  # per buyer, never per box
+
+
+# --- boxes follow Whatnot's packages when it split the buyer ----------------------------
+
+
+def _lots(app, world, buyer, parcels, cancelled=()):
+    """Whatnot's lots for `buyer`'s wins ("Quick Hit 1"…): `parcels` is the parcel each win
+    is in (a letter per win); parcels named in `cancelled` were cancelled by Whatnot."""
+    from app.models import WhatnotLot, WhatnotShipment
+
+    with app.app_context():
+        ids = {}
+        for p in dict.fromkeys(parcels):  # parcel ids grow in the order first named
+            row = WhatnotShipment(
+                organization_id=world["org"],
+                row_key=p * 64,
+                recipient=buyer,
+                show_id=world["show"],
+                status="Ready to Ship",
+                api_status="cancelled" if p in cancelled else "created",
+            )
+            db.session.add(row)
+            db.session.flush()
+            ids[p] = row.id
+        for i, p in enumerate(parcels, 1):
+            db.session.add(
+                WhatnotLot(
+                    organization_id=world["org"],
+                    show_id=world["show"],
+                    shipment_id=ids[p],
+                    whatnot_order_id=str(1000 + i),
+                    recipient=buyer,
+                    title=f"Quick Hit {i}",
+                    lot_number=i,
+                    price_cents=500,
+                )
+            )
+        db.session.commit()
+
+
+def _slip(doc, name):
+    return next(s for s in doc["slips"] if s["username"] == name)
+
+
+def _boxed(b):
+    return [[r["auction"] for r in b["rows"][x["from"] : x["to"]]] for x in b["boxes"]]
+
+
+def test_slip_boxes_use_packages_when_there_are_two_or_more():
+    rows = ["w1", "w2", "w3", "w4", "w5", "w6"]
+    got = order_slips.slip_boxes(rows, [7, 9, 7, 9, 7, None])
+    assert got == [["w1", "w3", "w5"], ["w2", "w4"], ["w6"]]  # package order, none last
+    assert order_slips.slip_boxes(rows, [7, 7, 7, 7, 7, 7]) == [rows[:4], rows[4:]]  # one package
+    assert order_slips.slip_boxes(rows, [7, None, 7, None, 7, None]) == [rows[:4], rows[4:]]
+    assert order_slips.slip_boxes(rows, None) == [rows[:4], rows[4:]]  # nothing read
+
+
+def test_a_buyer_whatnot_split_in_two_packages_gets_a_slip_per_package(app, world):
+    world["say"](app, _wins("jess88", 6) + _wins("lani808", 1))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a", "b", "b", "a", "a", "b"])
+    doc = build(app, world["show"])
+    b = _slip(doc, "jess88")
+    # Rows inside a box stay in win order; the boxes follow Whatnot's package order.
+    assert _boxed(b) == [
+        ["Quick Hit 1", "Quick Hit 4", "Quick Hit 5"],
+        ["Quick Hit 2", "Quick Hit 3", "Quick Hit 6"],
+    ]
+    assert [(x["n"], x["of"]) for x in b["boxes"]] == [(1, 2), (2, 2)]
+    assert b["items"] == 6 and "package" not in b["rows"][0]
+    assert (
+        doc["totals"]["items"] == 7  # jess88 6 + lani808 1
+        and {"username": "jess88", "items": 6, "gifts": 0} in doc["summary"]
+    )
+
+
+def test_one_package_with_ten_items_is_still_cut_in_fours(app, world):
+    world["say"](app, _wins("jess88", 10))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a"] * 10)
+    b = _slip(build(app, world["show"]), "jess88")
+    assert [len(x) for x in _boxed(b)] == [4, 4, 2]
+
+
+def test_packages_not_read_yet_fall_back_to_fours(app, world):
+    world["say"](app, _wins("jess88", 9))
+    run(app, world["show"])
+    b = _slip(build(app, world["show"]), "jess88")  # no shipments, no lots
+    assert [len(x) for x in _boxed(b)] == [4, 4, 1]
+
+
+def test_a_cancelled_parcel_is_not_a_package(app, world):
+    world["say"](app, _wins("jess88", 6))
+    run(app, world["show"])
+    # Two real parcels and a cancelled one: its two rows are in no package, so they close
+    # the buyer's slips as a box of their own.
+    _lots(app, world, "jess88", ["a", "a", "b", "b", "c", "c"], cancelled=("c",))
+    b = _slip(build(app, world["show"]), "jess88")
+    assert _boxed(b) == [
+        ["Quick Hit 1", "Quick Hit 2"],
+        ["Quick Hit 3", "Quick Hit 4"],
+        ["Quick Hit 5", "Quick Hit 6"],
+    ]
+    assert [x["of"] for x in b["boxes"]] == [3, 3, 3]
+
+
+def test_one_parcel_besides_a_cancelled_one_is_one_package(app, world):
+    world["say"](app, _wins("jess88", 6))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a", "a", "a", "a", "c", "c"], cancelled=("c",))
+    b = _slip(build(app, world["show"]), "jess88")
+    assert [len(x) for x in _boxed(b)] == [4, 2]  # every 4, as for one package
+
+
+def test_only_pack_keeps_a_buyer_whatnot_split_whole(app, world):
+    world["say"](app, _wins("jess88", 6))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a", "b", "a", "b", "a", "b"])
+    with app.app_context():
+        show = db.session.get(Show, world["show"])
+        every = order_slips.build(show)["slips"]
+        packed = order_slips.build(show, only="pack")["slips"]
+    assert [x["of"] for x in every[0]["boxes"]] == [2, 2]
+    assert [b["username"] for b in packed] in ([], ["jess88"])
+    assert all(len(b["boxes"]) == 2 for b in packed)
+
+
+# ---------- gifts in the boxes (Javier, 2026-12-07) ----------
+
+
+def _gift(app, world, buyer, lot):
+    """Give `buyer`'s win "Quick Hit <lot>" a made-up gift product."""
+    from app.models import MovementKind
+    from app.services import catalog, inventory, pipeline, sale_gifts
+
+    with app.app_context():
+        sku = catalog.create_product(world["org"], "Blue bundle", skus=[{"code": "BLUE"}]).skus[0]
+        inventory.move(sku.id, MovementKind.restock, 3, source_type="test", source_id="seed-blue")
+        sale = next(
+            s
+            for s in db.session.scalars(select(Sale).where(Sale.buyer_username == buyer))
+            if f"Quick Hit {lot}" in (s.item_text or "")
+        )
+        sale_gifts.add(sale, sku, actor=pipeline.RULE_ACTOR)
+        db.session.commit()
+
+
+def test_a_gift_goes_in_its_wins_package_and_makes_no_extra_box(app, world):
+    world["say"](app, _wins("jess88", 2))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a", "b"])
+    _gift(app, world, "jess88", 2)
+    b = _slip(build(app, world["show"]), "jess88")
+    assert _boxed(b) == [["Quick Hit 1"], ["Quick Hit 2", "Gift"]]
+    assert [(x["n"], x["of"]) for x in b["boxes"]] == [(1, 2), (2, 2)]  # no box 3
+    assert b["items"] == 3
+
+
+def test_in_fours_a_win_and_its_gift_are_never_split(app, world):
+    world["say"](app, _wins("jess88", 4))
+    run(app, world["show"])
+    _gift(app, world, "jess88", 4)
+    b = _slip(build(app, world["show"]), "jess88")
+    # Javier, 2026-12-07: "Fill to 4, allow 5": one box of 5, the gift stays with its win.
+    assert _boxed(b) == [["Quick Hit 1", "Quick Hit 2", "Quick Hit 3", "Quick Hit 4", "Gift"]]
+    assert [(x["n"], x["of"]) for x in b["boxes"]] == [(1, 1)]
+
+
+def test_slip_boxes_fill_to_four_and_allow_five():
+    def kinds(rows):
+        return [[r["kind"] for r in b] for b in order_slips.slip_boxes(rows)]
+
+    sale = {"kind": "sale"}
+    gift = {"kind": "gift", "giftOf": 1}  # given with the win above it (sale_gifts)
+    giveaway = {"kind": "gift"}  # a giveaway: no win, an item of its own
+    # 3 wins, a win with a gift, then 2 wins: the box of 4 takes the gift, 2 left over.
+    rows = [sale] * 3 + [sale, gift] + [sale] * 2
+    assert kinds(rows) == [["sale"] * 4 + ["gift"], ["sale"] * 2]
+    # A win with two gifts may take a box to 6; a gift is never cut from its win.
+    assert kinds([sale] * 3 + [sale, gift, gift]) == [["sale"] * 4 + ["gift"] * 2]
+    assert [len(b) for b in order_slips.slip_boxes([sale] * 10)] == [4, 4, 2]
+    # Giveaways never stretch a box: 4 wins and 3 giveaways are 4 + 3.
+    assert [len(b) for b in order_slips.slip_boxes([sale] * 4 + [giveaway] * 3)] == [4, 3]

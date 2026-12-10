@@ -29,7 +29,7 @@ const saveSlips = (on: boolean) => {
 const fmtDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
 
 /**
- * A show's shipping, from Whatnot: one package and one label per buyer, in the order the slips are
+ * A show's shipping, from Whatnot: one label per Whatnot package, in the order the slips are
  * packed (most items first). Whatnot keeps a buyer's wins in one bundle until its label is made, so
  * labels are made after the show; a buyer in two open packages is called out, never given two labels.
  */
@@ -66,11 +66,12 @@ export function Shipping() {
         setLastPdf((u) => (u === url ? null : u))
       }, 5 * 60_000)
       const n = (h: string) => Number(r.headers.get(h) ?? 0)
-      const [printed, failed, left] = [n('X-Labels-Printed'), n('X-Labels-Failed'), n('X-Labels-Left')]
+      const [printed, failed, left, refunded] = [n('X-Labels-Printed'), n('X-Labels-Failed'), n('X-Labels-Left'), n('X-Labels-Refunded')]
       setNote(
         `Opened ${plural(printed, 'label', 'labels')} to print.` +
           (failed ? ` Whatnot did not send ${plural(failed, 'label', 'labels')}: try again in a minute.` : '') +
-          (left ? ` ${plural(left, 'label is', 'labels are')} still to print.` : ''),
+          (left ? ` ${plural(left, 'label is', 'labels are')} still to print.` : '') +
+          (refunded ? ` ${plural(refunded, 'buyer was', 'buyers were')} left out: Whatnot refunded something of theirs. Settle it in Review first.` : ''),
       )
       await qc.invalidateQueries({ queryKey: key })
     } catch (e) {
@@ -137,7 +138,7 @@ export function Shipping() {
       <div className="page-head">
         <div>
           <h2>Shipping{d.showDate ? ` · ${fmtLongDate(d.showDate)}` : ''}</h2>
-          <div className="sub">One package and one label per buyer. Whatnot keeps everything a buyer wins in one bundle until its label is made.</div>
+          <div className="sub">One label per package. Whatnot keeps what a buyer wins in one bundle until its label is made, and may split a big order into several packages.</div>
         </div>
         <div className="head-actions">
           <Link className="btn ghost" to={`/app/orders/slips/${showId}`}>
@@ -164,7 +165,6 @@ export function Shipping() {
             {ready ? ` · ${ready} ready for a label` : ''}
             {t.labelled ? ` · ${t.labelled} with a label${toPrint ? ` (${toPrint} to print)` : ''}` : ''}
             {t.shipped ? ` · ${t.shipped} with the carrier` : ''}
-            {t.split ? ` · ${t.split} to combine` : ''}
             {t.hold ? ` · ${t.hold} on hold` : ''}
             {t.no_parcel ? ` · ${t.no_parcel} with no parcel on Whatnot` : ''}
             {t.none ? ` · ${t.none} not packaged yet` : ''}
@@ -285,7 +285,7 @@ export function Shipping() {
 type PrintProps = { canPrint: boolean; onPrinted: () => void; onUnprint: (id: number) => void; unprinting: boolean }
 
 function BuyerRow({ b, ...print }: { b: ShippingBuyer } & PrintProps) {
-  const warn = b.state === 'split' || b.state === 'hold' || b.state === 'failed' || b.state === 'other' || b.state === 'no_parcel'
+  const warn = b.state === 'hold' || b.state === 'failed' || b.state === 'other' || b.state === 'no_parcel'
   // `unplaced` counts the items only in a cancelled package too (they are listed under it): said apart.
   const inCancelled = Math.min(b.unplaced, itemsInCancelled(b.packages))
   const unplaced = b.unplaced - inCancelled

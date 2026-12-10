@@ -201,6 +201,15 @@ def _live_gaps(show: Show) -> list[dict]:
     return watch.gaps_of(ws) if ws is not None else []
 
 
+def _other_account(show: Show) -> dict | None:
+    from ..services.whatnot import connection, sync
+
+    if not sync.other_account(show):
+        return None
+    conn = connection.active(show.organization_id)
+    return {"username": conn.username if conn is not None else None}
+
+
 @bp.get("/<int:show_id>")
 @require("shows.view")
 def get_show(show_id: int):
@@ -226,6 +235,9 @@ def get_show(show_id: int):
             # While Whatnot says this show is live: no laptop recording it, one that began
             # late, or one whose chat stopped (`whatnot.watch`).
             "liveGaps": _live_gaps(show),
+            # The recording's own page names a Whatnot show the connected account does not
+            # list: the connected account's name when so, else null.
+            "otherAccount": _other_account(show),
         }
     )
 
@@ -404,6 +416,7 @@ def sales(show_id: int):
     to_pick = orders.to_pick_ids(s.id for s in rows)
     settled = orders.settled_unnamed_ids(rows)
     retried = orders.paid_on_retry(rows)  # declined, then paid on a retry: not a decline
+    buy_now = orders.buy_it_now_ids(rows)
     sale_mode.prime({show.id})
     whatnot_catalog.prime_listings([s for s in rows if s.sku_id is None and s.external_order_id])
     return jsonify(
@@ -416,6 +429,7 @@ def sales(show_id: int):
                     to_pick=s.id in to_pick,
                     not_ours=s.id in settled,
                     retried_by=retried.get(s.id),
+                    buy_now=s.id in buy_now,
                 )
                 for s in rows
             ]

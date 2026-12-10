@@ -142,6 +142,7 @@ def _housekeeping() -> None:
     skip the line that queues the Whatnot read, so orders stopped arriving with only a log
     line to say so. Giving back a dead worker's job is not here: it runs far more often
     (`_give_back`, every REQUEUE_SECONDS)."""
+    from .services import sale_gifts
     from .services.whatnot import sync as whatnot_sync
 
     def pruned_log() -> None:
@@ -153,6 +154,8 @@ def _housekeeping() -> None:
         ("prune old rows", pruned_log),
         # The timer's read of Whatnot for each connected shop (one queued job per shop).
         ("queue the Whatnot read", whatnot_sync.schedule_all),
+        # Gifts held for a card nobody paid in 30 days go back on the shelf.
+        ("give back held gifts", sale_gifts.sweep_held),
     )
     for what, step in steps:
         try:

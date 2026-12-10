@@ -303,7 +303,9 @@ def test_a_sale_from_whatnot_never_goes_into_a_recording_the_clock_may_untie(app
         db.session.commit()
         foreign_id = foreign.id
     _read(app, shop, live)
-    assert foreign_id in _shows_of(app, live)  # tied by the clock
+    # Its address names a show this account does not list: never tied by the clock (it used to
+    # be, and untied later; now it is not tied at all).
+    assert foreign_id not in _shows_of(app, live)
     _order(shop, live, "pine.owl", LOT, 700, minutes=3)
     _read(app, shop, live)
     with app.app_context():

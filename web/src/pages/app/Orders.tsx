@@ -9,7 +9,8 @@ import { Icon } from '../../components/Icon'
 import { ProductPicker, type PickerTarget } from '../../components/ProductPicker'
 import { ApiError, api, apiGet, money, type BoardBuyer, type BoardShow, type BoardTab, type BuyerTier, type Giveaway, type Order, type OrderStatus, type PickItem, type Sale, type SaleProduct, type SaleStatus, type ShowBoard, type ToPick } from '../../lib/api'
 import { SHOP_TZ, fmtLongDate, fmtWhen, plural } from '../../lib/format'
-import { BOARD_TAB_LABEL, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, TIER_LABEL, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, unknownWords } from '../../lib/labels'
+import { BOARD_TAB_LABEL, GIFT_EMOJI, GIFT_HELD_NOTE, GIFT_TAKE_OFF, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, REFUNDED_LABEL, REFUNDED_NOTE, TIER_LABEL, giftTakenOffWords, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, saleTypeLabel, unknownWords } from '../../lib/labels'
+import { takeGiftOff } from '../../lib/gifts'
 import { invalidateSales } from '../../lib/invalidate'
 import { NameGiveaway } from './Giveaways'
 
@@ -62,6 +63,8 @@ interface ProductChange {
   sale: Sale
   product?: SaleProduct
   add?: boolean
+  /** Open with the 🎁 button on: the chosen product is given as a gift. */
+  gift?: boolean
 }
 /** Lots that are "the same item": one show, one title without the lot number. A title that is
  * only a lot number ("#520") names nothing, so such lots are never grouped. */
@@ -238,8 +241,8 @@ export function Orders() {
           />
         ))
       )}
-      {picking && <ProductPicker target={picking} onClose={() => setPicking(null)} onDone={done} />}
-      {changing && <ChangeProduct sale={changing.sale} buyer={changing.sale.buyer} showDate={changing.sale.showDate} product={changing.product} add={changing.add} onClose={() => setChanging(null)} onDone={done} />}
+      {picking && <ProductPicker target={picking} giftFor={{ saleId: picking.sale.id }} onClose={() => setPicking(null)} onDone={done} />}
+      {changing && <ChangeProduct sale={changing.sale} buyer={changing.sale.buyer} showDate={changing.sale.showDate} product={changing.product} add={changing.add} asGift={changing.gift} onClose={() => setChanging(null)} onDone={done} />}
       {decline && decline.review && <DeclineDialog sale={decline} buyer={decline.buyer} showDate={decline.showDate} reviewId={decline.review.id} onClose={() => setDecline(null)} onDone={done} />}
       {naming && <NameGiveaway giveaway={naming} onClose={() => setNaming(null)} onDone={done} />}
       {toast && (
@@ -581,15 +584,16 @@ const ROW_LOTS = 3
 /** "10 × $1 Beauty Pulls" with the lot numbers under it, one line per product. On the row
  *  (`compact`) a long title wraps to two lines at most and only the first products show. */
 function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
-  const groups = new Map<string, { title: string; qty: number; lots: number[]; unknown: boolean; notOurs: boolean; left: boolean }>()
+  const groups = new Map<string, { title: string; qty: number; lots: number[]; unknown: boolean; notOurs: boolean; left: boolean; buyNow: boolean }>()
   for (const s of (o.sales ?? []).filter((s) => STANDING.includes(s.status))) {
     // One line per product: a win with two products ("two for one") counts under both.
     const parts = (s.products ?? []).length > 0 ? s.products!.map((p) => ({ title: `${p.sku.productName}${p.sku.name ? ' ' + p.sku.name : ''}`, qty: p.quantity })) : [{ title: titleOf(s), qty: s.quantity }]
     for (const part of parts) {
-      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false }
+      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false, buyNow: false }
       // Settled with no product only when every win on the line is.
       g.notOurs = g.notOurs && s.notOurs === true
       g.left = g.left || s.leftUnnamed === true
+      g.buyNow = g.buyNow || s.saleType === 'buy_it_now'
       g.qty += part.qty
       if (s.lot != null) g.lots.push(s.lot)
       groups.set(part.title, g)
@@ -597,6 +601,8 @@ function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
   }
   const all = [...groups.values()]
   const shown = compact ? all.slice(0, ROW_PRODUCTS) : all
+  // Products given with a win, taken from stock: never part of what the win is worth.
+  const gifts = (o.sales ?? []).filter((s) => STANDING.includes(s.status)).flatMap((s) => (s.giftItems ?? []).map((g) => ({ id: g.id, title: nameOf(g.sku) })))
   return (
     <div className="item-lines">
       {shown.map((g) => (
@@ -609,10 +615,21 @@ function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
               {g.left ? LEFT_UNNAMED_LABEL : NOT_OURS_LABEL}
             </div>
           )}
+          {g.buyNow && (
+            <div className="small sub muted" data-testid="buy-now">
+              {saleTypeLabel('buy_it_now')}
+            </div>
+          )}
           {g.lots.length > 0 && <Lots lots={g.lots} max={compact ? ROW_LOTS : undefined} />}
         </div>
       ))}
       {all.length > shown.length && <div className="small faint">+{plural(all.length - shown.length, 'more product', 'more products')}</div>}
+      {gifts.map((g) => (
+        <div key={`gift-${g.id}`} className="item-line gift-line small" data-testid="gift-line">
+          <span aria-hidden="true">{GIFT_EMOJI}</span> <span className="sr-only">Gift: </span>
+          {g.title}
+        </div>
+      ))}
     </div>
   )
 }
@@ -662,6 +679,11 @@ function Status({ o }: { o: Order }) {
           </span>
         )}
         {o.status === 'open' && <span className="small unknown">{unk.length ? unknownWords(unk) : 'older sale, waiting for the payment file'}</span>}
+        {(o.sales ?? []).some((s) => s.review?.reason === 'order_refunded') && (
+          <span className="badge danger refunded-badge" data-testid={`refunded-${o.buyer}`}>
+            {REFUNDED_LABEL}
+          </span>
+        )}
         {dec.length > 0 && (
           <span className="status payment_failed" data-testid={`declined-${o.buyer}`}>
             {saleStatusLabel('payment_failed')}
@@ -676,6 +698,11 @@ function Status({ o }: { o: Order }) {
           o.tracking && <span className="muted small">{o.tracking}</span>
         )}
       </div>
+      {(o.sales ?? []).some((s) => s.review?.reason === 'order_refunded') && (
+        <div className="small sub" data-testid={`refunded-note-${o.buyer}`}>
+          {REFUNDED_NOTE}
+        </div>
+      )}
       {(o.sales ?? []).some((s) => s.review?.reason === 'lot_won_twice') && (
         <div className="small sub unknown" data-testid={`lot-won-twice-${o.buyer}`}>
           a lot here has two winners, see Review
@@ -876,8 +903,34 @@ function Actions({ o, onPick, onDecline, onChange, onRemoved, lead = null, extra
           <Icon name="plus" size={16} />
           Add a product to {lotText(s)}
         </button>,
+        <button key={`gift-${s.id}`} type="button" role="menuitem" onClick={() => onChange({ sale: s, add: true, gift: true })} data-testid={`give-gift-${s.id}`}>
+          <span aria-hidden="true">{GIFT_EMOJI}</span>
+          Give a gift with {lotText(s)}
+        </button>,
       )
     }
+  // The gifts already given: each can be taken off (its unit goes back to stock) until the order ships.
+  if (canReview && o.status !== 'shipped' && o.status !== 'cancelled')
+    for (const s of o.sales ?? [])
+      for (const g of s.giftItems ?? [])
+        more.push(
+          <button
+            key={`gift-off-${g.id}`}
+            type="button"
+            role="menuitem"
+            onClick={async () => {
+              try {
+                await takeGiftOff(s.id, g.id)
+                await onRemoved(giftTakenOffWords(nameOf(g.sku), o.buyer))
+              } catch (e) {
+                setError(e instanceof ApiError ? e.message : 'Could not take it off. Try again.')
+              }
+            }}
+          >
+            <span aria-hidden="true">{GIFT_EMOJI}</span>
+            {GIFT_TAKE_OFF}: {nameOf(g.sku)}
+          </button>,
+        )
   if (o.status === 'open' && canReview)
     more.push(
       <Link key="review" role="menuitem" to={`/app/review/${o.showId}`}>
@@ -992,6 +1045,7 @@ export function OrderDetail() {
           showDate={o.showDate}
           product={changing.product}
           add={changing.add}
+          asGift={changing.gift}
           onClose={() => setChanging(null)}
           onDone={async (msg) => {
             await invalidateSales(qc)
@@ -1046,6 +1100,13 @@ export function OrderDetail() {
 /** On the order page: each product of each standing sale, with the way to change it. Never printed. */
 function OrderProducts({ o, onChange }: { o: Order; onChange: (c: ProductChange) => void }) {
   const { can } = useAuth()
+  const qc = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  const off = useMutation({
+    mutationFn: ({ saleId, giftId }: { saleId: number; giftId: number }) => takeGiftOff(saleId, giftId),
+    onSuccess: () => invalidateSales(qc),
+    onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not take it off. Try again.'),
+  })
   if (!can('review.act') || o.status === 'shipped' || o.status === 'cancelled') return null
   const sales = (o.sales ?? []).filter((s) => s.sku && (s.status === 'paid' || s.status === 'reserved'))
   if (sales.length === 0) return null
@@ -1069,8 +1130,21 @@ function OrderProducts({ o, onChange }: { o: Order; onChange: (c: ProductChange)
             )
           }),
         )}
+        {(o.sales ?? []).flatMap((s) =>
+          (s.giftItems ?? []).map((g) => (
+            <li key={`gift-${g.id}`} className="row-actions" data-testid="order-gift">
+              <span>
+                {lotText(s)} · <span aria-hidden="true">{GIFT_EMOJI}</span> <b>{nameOf(g.sku)}</b> <span className="muted small">gift · no charge{g.heldSince ? ` · ${GIFT_HELD_NOTE}` : ''}</span>
+              </span>
+              <button type="button" className="btn small" disabled={off.isPending} onClick={() => off.mutate({ saleId: s.id, giftId: g.id })} aria-label={`${GIFT_TAKE_OFF}: ${nameOf(g.sku)}`}>
+                {GIFT_TAKE_OFF}
+              </button>
+            </li>
+          )),
+        )}
       </ul>
-      <span className="muted small">The old product goes back to stock and the new one leaves it. The price the buyer paid does not change.</span>
+      {error && <p className="form-error small">{error}</p>}
+      <span className="muted small">The old product goes back to stock and the new one leaves it. The price the buyer paid does not change. A gift is a product from stock given free: taking it off puts it back.</span>
     </div>
   )
 }
@@ -1102,7 +1176,9 @@ function PackingSlip({ o }: { o: Order }) {
   const dropped = (o.sales ?? []).filter((s) => NOT_SHIPPING.includes(s.status) && !s.paidOnRetry)
   const gifts = o.gifts ?? []
   const date = fmtLongDate(o.showDate)
-  const count = o.items + gifts.length // the sheet counts gift lines among the items
+  // Products from stock given with a win: a "Gift" row each, counted among the items like a giveaway.
+  const stockGifts = shipping.flatMap((s) => (s.giftItems ?? []).map((g) => ({ id: g.id, name: nameOf(g.sku) })))
+  const count = o.items + gifts.length + stockGifts.length // the sheet counts gift lines among the items
   const extras = shipping.reduce((n, s) => n + s.giftCount, 0) // "Gift N" lots: free gifts in the box
   const label = (s: Sale) => `${lotLabel(s.auctionType) || 'Listing'}${s.seq ? ` · line ${s.seq}` : ''}`
   return (
@@ -1161,6 +1237,19 @@ function PackingSlip({ o }: { o: Order }) {
               <td className="slip-notes" />
             </tr>
           ))}
+          {stockGifts.map((g) => (
+            <tr key={`stock-gift-${g.id}`} className="gift" data-testid="slip-stock-gift">
+              <td className="muted">{o.showDate}</td>
+              <td>Gift</td>
+              <td>{o.buyer}</td>
+              <td>
+                <Ticks n={1} /> {g.name}
+              </td>
+              <td>✓</td>
+              <td className="no-print muted small">gift · no charge</td>
+              <td className="slip-notes" />
+            </tr>
+          ))}
         </tbody>
       </table>
       {dropped.length > 0 && (
@@ -1178,7 +1267,7 @@ function PackingSlip({ o }: { o: Order }) {
           <span className={'tick' + (o.status === 'shipped' ? ' on' : '')} /> Ready to ship
         </span>
         <span>
-          <span className={'tick' + (gifts.length || extras ? ' on' : '')} /> Gift(s) included (if applicable)
+          <span className={'tick' + (gifts.length || stockGifts.length || extras ? ' on' : '')} /> Gift(s) included (if applicable)
         </span>
         <span>
           Packed by: {o.packedBy ? <b>{o.packedBy}</b> : <span className="blank" />}
@@ -1277,6 +1366,12 @@ export function PickList() {
                 </td>
                 <td className="num">
                   <b>{i.quantity}</b>
+                  {!!i.gifts && (
+                    <span className="small muted" data-testid="pick-gifts">
+                      {' '}
+                      ({GIFT_EMOJI} {plural(i.gifts, 'gift', 'gifts')})
+                    </span>
+                  )}
                 </td>
                 <td className="num">{i.orders}</td>
               </tr>

@@ -152,3 +152,10 @@ test('a manager cannot change how orders are used', async () => {
   const group = await screen.findByTestId('whatnot-mode')
   expect(Array.from(group.querySelectorAll('input')).every((i) => (i as HTMLInputElement).disabled)).toBe(true)
 })
+
+test('Settings says how many recordings are of shows on another Whatnot account', async () => {
+  open({ ...connected, otherAccountRecordings: 3 }, true)
+  expect(await screen.findByTestId('whatnot-other-account')).toHaveTextContent(
+    '3 recent recordings are of shows on another Whatnot account than the one Sales Ops reads (@think_electronics)',
+  )
+})

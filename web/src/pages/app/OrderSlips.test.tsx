@@ -37,6 +37,12 @@ const row = (over: Partial<SlipRow>): SlipRow => ({
   ...over,
 })
 
+/** The server's boxes for `n` rows: chunks of 4 (`order_slips.slip_boxes`). */
+const boxesOf = (n: number) => {
+  const of = Math.max(1, Math.ceil(n / 4))
+  return Array.from({ length: of }, (_, i) => ({ n: i + 1, of, from: i * 4, to: Math.min(n, i * 4 + 4) }))
+}
+
 const doc: Doc = {
   showId: 3,
   showDate: '2026-10-31',
@@ -60,6 +66,7 @@ const doc: Doc = {
         row({ saleId: 2, auction: 'Ultra 20', product: 'No Pick', matched: false, priceCents: 3765 }),
         row({ saleId: 2, auction: 'Ultra 20', product: 'No Pick', matched: false, priceCents: null, continued: true }),
       ],
+      boxes: boxesOf(3),
       whatnot: null,
     },
     {
@@ -70,6 +77,7 @@ const doc: Doc = {
       items: 1,
       gifts: 0,
       rows: [row({ saleId: 3, auction: 'Quick Hit 1', priceCents: 1670 })],
+      boxes: boxesOf(1),
       whatnot: null,
     },
   ],
@@ -98,6 +106,18 @@ function mount(permissions: string[], d: Doc = doc, path = '/app/orders/slips/3'
   )
   return fetch
 }
+
+test('a refunded win is marked Refunded on the slip, which prints', async () => {
+  const refunded: Doc = {
+    ...doc,
+    slips: [{ ...doc.slips[1]!, refunded: true, rows: [row({ saleId: 3, refunded: true })] }, doc.slips[0]!],
+  }
+  mount(['orders.view'], refunded)
+  const badge = await screen.findByTestId('slip-refunded')
+  expect(badge).toHaveTextContent('Refunded')
+  expect(badge.className).not.toContain('no-print')
+  expect(screen.getAllByTestId('slip-refunded')).toHaveLength(1)
+})
 
 test('the cover and each buyer slip read like the shop sheet', async () => {
   mount(['orders.view'])
@@ -281,4 +301,34 @@ test("one buyer's slip prints alone, with no cover", async () => {
   expect(screen.getByTestId('slip-Tinalou13699')).toBeInTheDocument()
   expect(screen.queryByTestId('slips-cover')).toBeNull()
   expect(screen.getByRole('button', { name: 'Print order slips' })).toBeEnabled()
+})
+
+test('a buyer with more than 4 rows prints a slip per box, each with its own heavy rules', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => row({ saleId: 100 + i, auction: `Quick Hit ${i + 1}` }))
+  const big: Doc = {
+    ...doc,
+    slips: [{ ...doc.slips[1]!, username: 'Bigbuyer', items: 10, rows, boxes: boxesOf(10) }, doc.slips[1]!],
+  }
+  mount(['orders.view'], big)
+  await screen.findByTestId('slips-cover')
+  const one = screen.getByTestId('slip-Bigbuyer')
+  const two = screen.getByTestId('slip-Bigbuyer-box-2')
+  const three = screen.getByTestId('slip-Bigbuyer-box-3')
+  expect(within(one).getByRole('heading')).toHaveTextContent('Username: Bigbuyer - 10 Items · Box 1 of 3')
+  expect(within(two).getByRole('heading')).toHaveTextContent('Username: Bigbuyer - 10 Items · Box 2 of 3')
+  expect(within(three).getByRole('heading')).toHaveTextContent('Box 3 of 3')
+  expect(within(one).getAllByTestId('slip-row')).toHaveLength(4)
+  expect(within(two).getAllByTestId('slip-row')).toHaveLength(4)
+  const last = within(three).getAllByTestId('slip-row')
+  expect(last).toHaveLength(2)
+  expect(last[0]).toHaveTextContent('Quick Hit 9')
+  // every box carries the footer, and the rows keep their order across boxes
+  for (const page of [one, two, three]) expect(within(page).getByText('Ready To Ship', { exact: false })).toBeInTheDocument()
+  expect(within(two).getAllByTestId('slip-row')[0]).toHaveTextContent('Quick Hit 5')
+  // the heavy rule is CSS on each page's own table (`.slips-page .slips-grid tbody tr:nth-child(5n)`)
+  expect(one.querySelectorAll('.slips-grid tbody tr')).toHaveLength(4)
+  // the cover still has one line per buyer with their full totals
+  expect(screen.getByTestId('slips-cover')).toBeInTheDocument()
+  // a one-box buyer has no box words
+  expect(screen.getByTestId('slip-Tinalou13699')).not.toHaveTextContent('Box')
 })

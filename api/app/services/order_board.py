@@ -40,7 +40,7 @@ from ..models import (
     Show,
     WhatnotShow,
 )
-from . import audit, buyers, giveaways
+from . import audit, buyers, giveaways, refunds
 from .showdate import SHOP_TZ
 from .whatnot import shipping
 
@@ -56,12 +56,14 @@ HOLDS = frozenset(
         "lot_won_twice",  # two buyers on one lot: Whatnot's paid order decides
         "possible_duplicate",  # the same win read twice: one unit may be a copy
         "no_payment_record",  # a sale Whatnot's orders do not list
+        "order_refunded",  # Whatnot refunded the win: nobody packs it until a person looks
     }
 )
 # Whatnot decides these (`orders._DOUBT`: picking is refused while one is open), so no
 # person's "Mark ready to pack" covers them: a box packed past one is restocked behind the
 # packer's back when Whatnot's word comes (money-safety review, 2026-11-24).
-DOUBT = frozenset({"decline_seen", "lot_won_twice"})
+# A refund is held the same way: packing past one ships goods the shop has paid back.
+DOUBT = frozenset({"decline_seen", "lot_won_twice", "order_refunded"})
 # Work open on these orders keeps their show on the board whatever its age.
 OPEN_WORK = (OrderStatus.open, OrderStatus.paid, OrderStatus.picking, OrderStatus.packed)
 # A show whose work is done stays listed this long (the giveaways list's own window).
@@ -219,6 +221,8 @@ def _buyers(org_id: int, show_ids: set[int]) -> tuple[dict[int, dict[str, Buyer]
             Order.organization_id == org_id,
             Order.show_id.in_(show_ids),
             ReviewItem.status == ReviewStatus.open,
+            # A refund question lets go of a win Whatnot cancelled meanwhile (`refunds`).
+            or_(ReviewItem.reason != refunds.REASON, Sale.status.in_(refunds.HOLDING)),
         )
     ):
         b = get(show_id, name)

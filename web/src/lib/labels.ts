@@ -44,6 +44,10 @@ export const SALE_STATUS_LABEL: Record<SaleStatus, string> = {
   payment_failed: 'payment declined',
   fulfilled: 'shipped',
 }
+/** Whatnot refunded a win and nobody has answered it in Review yet: the mark on rows and slips. */
+export const REFUNDED_LABEL = 'Refunded'
+/** Said beside the mark, wherever there is room: why the box is held. */
+export const REFUNDED_NOTE = 'Whatnot refunded this: do not pack it until someone checks in Review'
 export const saleStatusLabel = (s: string): string => SALE_STATUS_LABEL[s as SaleStatus] ?? 'other'
 /** A win paid on Whatnot on a listing the shop marked "Not one of ours", its question ignored. */
 export const NOT_OURS_LABEL = 'Paid on Whatnot · not one of our products'
@@ -123,6 +127,17 @@ const WHATNOT_PROBLEM: Record<string, string> = {
   wrong_account: 'The access token belongs to a different Whatnot account than this shop. The account owner needs to make a new one for the right account in Seller Hub.',
   unreachable: 'Whatnot could not be reached the last time we tried.',
 }
+/** A recording of a show on another Whatnot account than the one Sales Ops reads. */
+export const otherAccountWords = (connected: string | null | undefined): string =>
+  `This recording is of a show on another Whatnot account${connected ? ` than @${connected}` : ''}, the one Sales Ops reads. Its sales and payments cannot come from Whatnot's orders here. Connect the account the shop goes live on.`
+
+export const otherAccountCount = (n: number, connected: string | null | undefined): string =>
+  `${n} recent recording${n === 1 ? ' is' : 's are'} of shows on another Whatnot account than the one Sales Ops reads${connected ? ` (@${connected})` : ''}. Connect the account the shop goes live on.`
+
+/** How a sale was bought, when it was not an auction win. */
+export const SALE_TYPE_LABEL: Record<string, string> = { buy_it_now: 'Buy it now' }
+export const saleTypeLabel = (t: string | null | undefined): string => (t ? SALE_TYPE_LABEL[t] ?? '' : '')
+
 export const whatnotProblemLabel = (p: string): string => WHATNOT_PROBLEM[p] ?? 'Something is wrong with the connection.'
 
 /** "12 minutes", "3 hours": how long something has been so, for a sentence. */
@@ -208,7 +223,7 @@ const WHATNOT_APPLIED: Record<string, string> = {
 }
 export const whatnotAppliedLabel = (a: string): string => WHATNOT_APPLIED[a] ?? 'left alone'
 
-/** Where a buyer's shipping stands for a show. One package and one label per buyer is the rule. */
+/** Where a buyer's shipping stands for a show. One label per Whatnot package is the rule. */
 const SHIPPING_STATE: Record<string, string> = {
   none: 'Not in a package on Whatnot yet',
   // The show was read in full and Whatnot still has no parcel for a paid item: made in Seller Hub, never by the app.
@@ -217,8 +232,7 @@ const SHIPPING_STATE: Record<string, string> = {
   shared: 'Bundle still filling: this buyer is in another show that is live now',
   reading: "Waiting for the show's final list from Whatnot",
   ready: 'Ready for its label',
-  second: 'A later win needs its own label',
-  split: 'Two open packages: combine them in Seller Hub first',
+  second: 'More than one package: each has its own label',
   hold: 'On hold',
   pickup: 'Pickup: no label needed',
   other: 'Check this package in Seller Hub',
@@ -427,3 +441,17 @@ export const TIER_LABEL: Record<BuyerTier, string> = {
   silver: 'Silver buyer: buys often and spends well',
   copper: 'Copper buyer: has come back and bought again',
 }
+
+/** A big buyer's slips are cut into boxes: the slip title says which box this one is. */
+export const boxWords = (n: number, of: number) => `Box ${n} of ${of}`
+
+/** Gifts with a win: a real product taken from stock, free (api/app/services/sale_gifts.py). */
+export const GIFT_EMOJI = '🎁'
+export const GIFT_TOGGLE_LABEL = 'Give as a gift'
+export const GIFT_TAKE_OFF = 'Take the gift off'
+/** Shown beside a gift whose win's card was declined: it stays set aside for 30 days. */
+export const GIFT_HELD_NOTE = 'held while the card is declined'
+/** What the dialogs say after a gift is given: the packer is told when picking had begun. */
+export const giftGivenWords = (product: string, buyer: string, picked: boolean): string =>
+  `${GIFT_EMOJI} ${product} added as a gift for ${buyer}.${picked ? ' Picking had begun: add it to the package.' : ''}`
+export const giftTakenOffWords = (product: string, buyer: string): string => `${GIFT_EMOJI} ${product} is off ${buyer}'s order and back in stock.`

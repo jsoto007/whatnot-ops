@@ -1,13 +1,16 @@
 """Shipments, labels and carrier status from Whatnot's Seller API.
 
-The rule the shop works by: for one show, one buyer gets ONE package and ONE label, with
-everything they won in it. Whatnot does the bundling itself: while a buyer's shipment has
-no label, each new win joins it. Making the label closes the bundle, so anything bought
-afterwards ships (and is charged shipping) separately. Therefore:
+The rule the shop works by (Javier's call, 2026-12-07): one label per Whatnot package.
+Whatnot does the bundling itself: while a buyer's shipment has no label, each new win joins
+it, and it splits a buyer into several shipments on its own (by weight) or when the seller
+splits one in Seller Hub; each shipment is one package with its own label. Making a label
+closes that package's bundle, so anything bought afterwards ships (and is charged shipping)
+separately. Therefore:
 
-  * a label is only asked for after the show has ended;
-  * a buyer whose wins sit in two open packages is called out ("combine them in Seller
-    Hub"): the API cannot merge shipments, and two labels is exactly what must not happen;
+  * a label is only asked for after the show has ended and been read in full;
+  * a buyer in several packages that ship gets one label request per package, each claimed
+    on its own shipment row (`_claim`), and the labels print one per package, in the slips'
+    order: buyers by the slips' order, a buyer's packages by shipment id;
   * a package Whatnot wants something done about first (a pending cancellation, a package
     review) is held back, with the reason in words.
 
@@ -16,8 +19,8 @@ date and Whatnot's required actions. Never the address, and never the label or i
 a label is fetched from Whatnot at the moment someone prints it, and streamed through.
 
 Reading shipments changes no sale, payment or stock. The one thing carrier news may do is
-move the app's order to Shipped once every package of that buyer has been handed to the
-carrier ("auto" mode, or a person pressing the button).
+move the app's order to Shipped once every package of that buyer that ships has been handed
+to the carrier ("auto" mode, or a person pressing the button).
 """
 
 import hashlib
@@ -51,7 +54,7 @@ from ...models import (
     WhatnotShow,
     WhatnotSyncState,
 )
-from .. import jobs, rules, text
+from .. import jobs, refunds, rules, text
 from ..orders import WHATNOT_PAID
 from . import connection, showend, sync, webhooks
 from .client import (
@@ -613,7 +616,7 @@ def _take_back(
     row.value_cents = min(int(value), MAX_CENTS) if value else row.value_cents
 
 
-# ---------- one package per buyer ----------
+# ---------- one label per package ----------
 
 
 def _ships(status: str | None) -> bool:
@@ -635,7 +638,9 @@ def _state(
     gone: int = 0,
     gone_paid: int = 0,
 ) -> str:
-    """Where a buyer's shipping stands, as one code the page turns into words. `complete`
+    """Where a buyer's shipping stands, as one code the page turns into words. A buyer may
+    have several packages that ship: each is labelled on its own, so two open packages are
+    no longer a state of their own ("split" is gone). `complete`
     says every order and every parcel of the show was read after it ended: before that a
     last win may still be on its way into a second package, so nobody is "ready".
 
@@ -648,7 +653,8 @@ def _state(
     makes a parcel. Before that read, or for an item whose payment is still being taken, an
     item in no parcel at all is "none" (the parcel may just not be read yet), and one only in
     a cancelled parcel leaves the open parcel's state as it was ("wait", "shared",
-    "reading"). Such an item never lets the buyer be "ready", "second" or "shipped": no label
+    "reading"). Such an item never lets the buyer be "ready", "second" or "shipped" (two open
+    packages included: a label would close one bundle and leave that item out): no label
     would hold it, and the carrier's news about the buyer's other parcel says nothing of it
     (a parcel cancelled as stuck in tracking may have left all the same)."""
     live = [p for p in packages if _ships(p["status"])]
@@ -660,15 +666,13 @@ def _state(
     if not to_ship:
         return "pickup"  # handed over in person: no label, ever
     open_ = [p for p in to_ship if p["status"] == OPEN]
-    if len(open_) > 1:
-        return "split"  # two open packages: two labels unless they are combined first
     if unplaced > gone:
         # A label now would close the bundle without the item that is in no parcel at all.
         return "no_parcel" if complete and unplaced_paid else "none"
     if open_:
         if not ended:
             return "wait"
-        if open_[0]["liveElsewhere"]:
+        if any(p["liveElsewhere"] for p in open_):
             # The same bundle is still filling in another show that is live right now.
             return "shared"
         if not complete:
@@ -677,6 +681,9 @@ def _state(
         # Every other item is in a parcel that ships; this one's only parcel was cancelled.
         return "no_parcel" if complete and gone_paid else "none"
     if open_:
+        # Whatnot may split a buyer into several packages (by weight, or in Seller Hub): each
+        # is one package with its own label (Javier's call, 2026-12-07), so "second" holds
+        # for any buyer with more than one package that ships, however many are still open.
         return "second" if len(to_ship) > 1 else "ready"
     if all(p["status"] in WITH_CARRIER for p in to_ship):
         return "shipped"
@@ -904,6 +911,11 @@ def _view(show: Show) -> tuple[dict, list[tuple[int, str | None]]]:
         b["in"].setdefault(item.whatnot_shipment_id, 0)  # a package of nothing that ships
         b["void"][item.whatnot_shipment_id] += item.quantity
     out = []
+    # Orders of these buyers with a refund nobody has answered (one query, `refunds`).
+    refund_hold = refunds.held_order_ids(o.id for found in orders.values() for o in found)
+    # Packages holding a refunded win of ANY show (one query): this show's orders alone miss a
+    # package shared with another show's win.
+    pkg_held = refunds.held_shipment_ids(org_id, shipments.keys())
     for b in by_buyer.values():
         packs = []
         for whatnot_id, n in b["in"].items():
@@ -932,6 +944,7 @@ def _view(show: Show) -> tuple[dict, list[tuple[int, str | None]]]:
                     # (When in the label's life the cancel came is not known: no time is kept.)
                     "cancelledItems": int(b["void"].get(whatnot_id, 0)),
                     "dueAt": s.dropoff_due.isoformat() if s.dropoff_due else None,
+                    "refundHeld": whatnot_id in pkg_held,
                     "holds": list(s.required_actions or []),
                     "pickup": s.fulfillment_method == "pickup",
                     "url": s.url,
@@ -955,10 +968,16 @@ def _view(show: Show) -> tuple[dict, list[tuple[int, str | None]]]:
         )
         for p in packs:
             # Exactly the packages "Make labels" would send for right now.
-            p["askable"] = state in ("ready", "second") and _askable(p, now)
+            p["askable"] = state in ("ready", "second") and not p["refundHeld"] and _askable(p, now)
         local = sorted(
             {o.id: o for n in b["names"] for o in orders.get(n, [])}.values(), key=lambda o: o.id
         )
+        # Whatnot refunded a win of theirs and nobody has answered it: no label is made or
+        # printed for the buyer (`refunds`; a label is the step that cannot be undone).
+        refund_held = any(o.id in refund_hold for o in local)
+        if refund_held:
+            for p in packs:
+                p["askable"] = False
         # The order still waiting to be picked, packed or marked shipped comes first.
         shown = next((o for o in local if o.status.value in ("paid", "picking", "packed")), None)
         shown = shown or (local[-1] if local else None)
@@ -971,6 +990,7 @@ def _view(show: Show) -> tuple[dict, list[tuple[int, str | None]]]:
                 "state": state,
                 "orderId": shown.id if shown else None,
                 "orderStatus": shown.status.value if shown else None,
+                "refundHeld": refund_held,
                 "_orders": local,
             }
         )
@@ -1077,8 +1097,8 @@ def _claim(org_id: int, row_id: int, user_id: int | None) -> bool:
 
 def request_labels(show: Show, *, user, buyers: list[str] | None = None) -> dict:
     """Ask Whatnot to make the label of every buyer who is ready for one: the show has
-    ended and been read in full, and all their wins are in one open package with nothing
-    held. Never for a buyer with two open packages, never for a pickup. Queued as a job
+    ended and been read in full and nothing is held. One request per open package, so a buyer
+    Whatnot split into several gets several; never for a pickup. Queued as a job
     (Whatnot makes labels in the background); the job claims each shipment before it
     sends, so nothing is asked for twice."""
     view = packages(show)
@@ -1121,7 +1141,7 @@ def request_labels(show: Show, *, user, buyers: list[str] | None = None) -> dict
 def _still_askable(org_id: int, show_id: int | None, shipment_ids: list[int]) -> set[int]:
     """Of the packages a press chose, the ones that may still be asked for: the same rules as
     the press (the show ended and was read in full, no other show still live in the bundle,
-    one open package for the buyer, nothing held), read again now because the job runs later.
+    nothing held), read again now because the job runs later.
     A job queued without its show (before this check existed) sends nothing: a label cannot be
     undone, and pressing "Make labels" again queues it with the show."""
     if show_id is None:
@@ -1146,16 +1166,29 @@ def labels_job(payload: dict) -> None:
         return
     client = client_for(org_id)
     ids = payload.get("shipment_ids", [])
-    allowed = _still_askable(org_id, payload.get("show_id"), ids)
+    show_id = payload.get("show_id")
+    allowed = _still_askable(org_id, show_id, ids)
+    sent = False
     for row_id in ids:
         if row_id not in allowed:
             continue  # the show or the buyer's packages changed since the press
+        if sent and row_id not in _still_askable(org_id, show_id, [row_id]):
+            # The list takes a while (a request each) and a label cannot be undone: a refund
+            # question, a paid item in no parcel or another live show that came up since the
+            # check above stops this one. Read again, by the same rule, before each request.
+            # Cost: a whole `packages(show)` read per request (a fixed number of statements, none
+            # per package), beside an HTTP call each, in a background job. The askable rule
+            # depends on the buyer's other wins, orders and the show's other packages, so a
+            # one-package read would be a second copy of `_state`/`_askable` that could drift;
+            # a label cannot be undone, so the single rule wins over the saved reads.
+            continue
         if not _claim(org_id, row_id, payload.get("user_id")):
             continue  # asked for already, labelled meanwhile, or not ours
         whatnot_id = db.session.scalar(
             select(WhatnotShipment.whatnot_id).where(WhatnotShipment.id == row_id)
         )
         problem = None
+        sent = True
         try:
             client.request("POST", f"/shipments/{whatnot_id}/generate_label")
         except WhatnotError as e:
@@ -1322,6 +1355,14 @@ def _label_pages(pdf: bytes) -> list:
     return pages
 
 
+def _refund_hold_words(names: list[str]) -> str:
+    shown = ", ".join(sorted(names, key=str.lower)[:5]) + (" and more" if len(names) > 5 else "")
+    return (
+        f"No label was made for {shown}: Whatnot refunded an item of theirs. "
+        "Settle it in Review first (cancel the win, or pack it anyway)."
+    )
+
+
 def print_labels(show: Show, *, slip: bool = True) -> dict:
     """One PDF holding the next labels of this show that have not been printed from here, in
     the order of the order slips (most items first, then A to Z), so labels and slips come off
@@ -1330,7 +1371,8 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
     label is started after PRINT_SECONDS; the rest are the next print. A label Whatnot does
     not hand over is left out, stays unprinted, and the ones behind it still print.
 
-    Returns {"pdf", "printed", "failed", "left"} and marks the printed ones."""
+    Returns {"pdf", "printed", "failed", "left", "held"} and marks the printed ones. `held`
+    names the buyers left out because Whatnot refunded something of theirs (`refunds`)."""
     view = packages(show)
     if not view["matched"]:
         raise ShippingError("This show is not matched to a show on Whatnot yet.")
@@ -1344,10 +1386,20 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
         )
     # Read again under the lock: what the other print marked is not printed twice.
     view = packages(show)
-    waiting = [
-        p for b in view["buyers"] for p in b["packages"] if p["labelReady"] and not p["printedAt"]
-    ]
+    waiting, held = [], []
+    for b in view["buyers"]:
+        for p in b["packages"]:
+            if p["labelReady"] and not p["printedAt"]:
+                if b.get("refundHeld") or p.get("refundHeld"):
+                    # Whatnot refunded a win of theirs and nobody has answered it in Review:
+                    # a label cannot be taken back, so none is fetched for them.
+                    if b["buyer"] not in held:
+                        held.append(b["buyer"])
+                else:
+                    waiting.append(p)
     if not waiting:
+        if held:
+            raise ShippingError(_refund_hold_words(held))
         raise ShippingError("No label is waiting to be printed for this show.")
     writer = PdfWriter()
     printed: list[int] = []
@@ -1391,6 +1443,7 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
         "printed": len(printed),
         "failed": failed,
         "left": len(waiting) - len(printed),
+        "held": held,
     }
 
 

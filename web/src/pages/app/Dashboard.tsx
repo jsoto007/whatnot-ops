@@ -378,6 +378,8 @@ const REASON_WORDS: Record<string, [string, string]> = {
   orders_left_out: ['show with orders left out', 'shows with orders left out'],
   recording_two_shows: ['recording through two shows', 'recordings through two shows'],
   won_after_shipping: ['win after its order shipped', 'wins after their order shipped'],
+  order_refunded: ['refund to check before packing', 'refunds to check before packing'],
+  refunded_after_shipping: ['refund after the order shipped', 'refunds after the order shipped'],
   unmatched_payment: ['payment with no sale', 'payments with no sale'],
   cancel_sale: ['possible cancellation', 'possible cancellations'],
   payment_failed: ['payment problem', 'payment problems'],

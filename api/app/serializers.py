@@ -224,6 +224,30 @@ def _order_status(s) -> str | None:
     return s.order.status.value
 
 
+def _gift_items(s) -> list[dict] | None:
+    """The gifts that go with this win (services/sale_gifts.py): a product taken from stock,
+    free. Never part of its price. None where the caller did not load them."""
+    from sqlalchemy import inspect
+
+    if "open_gifts" in inspect(s).unloaded:
+        return None
+    return [
+        {
+            "id": gift.id,
+            # Held for a declined card (Javier's call, 2026-12-07): out of stock, off the pick
+            # list and the slips until the win is paid or cancelled.
+            "heldSince": gift.held_since.isoformat() if gift.held_since else None,
+            "sku": {
+                "id": gift.sku.id,
+                "code": gift.sku.code,
+                "name": gift.sku.name,
+                "productName": gift.sku.product.name,
+            },
+        }
+        for gift in s.open_gifts
+    ]
+
+
 def _listing(s) -> dict | None:
     from .models import SaleStatus
     from .services.whatnot import catalog
@@ -249,6 +273,7 @@ def sale(
     to_pick: bool | None = None,
     not_ours: bool | None = None,
     retried_by: int | None = None,
+    buy_now: bool = False,
 ) -> dict:
     """`review` is the open review item waiting on this sale, when the caller looked it up.
     `to_pick`: whether Whatnot says it is paid while its product is still to pick
@@ -293,6 +318,9 @@ def sale(
         "quantity": s.quantity,
         "priceCents": s.price_cents,
         "auctionType": s.auction_type,
+        # How Whatnot's order says it was bought, when it was a "Buy it now" (the caller
+        # looked it up: `orders.buy_it_now_ids`); else None.
+        "saleType": "buy_it_now" if buy_now else None,
         "status": s.status.value,
         # Paid on Whatnot, product to pick: still `detected` here (no stock held until its
         # product is named), but not unpaid.
@@ -309,6 +337,8 @@ def sale(
         "statusReason": s.status_reason,
         "flagged": s.flagged,
         "giftCount": s.gift_count,
+        # Products given with this win, taken from stock (never part of what it is worth).
+        "giftItems": _gift_items(s),
         "orderId": s.order_id,
         # The buyer's order status, only where the caller loaded `Sale.order` (the show's
         # sales list: it decides whether "Change product" is offered). None otherwise.
@@ -396,6 +426,7 @@ def order(
     to_pick: set[int] | None = None,
     settled: set[int] | None = None,
     retried: dict[int, int] | None = None,
+    buy_now: set[int] | None = None,
 ) -> dict:
     """`with_gifts` adds the buyer's gift lines for the show (one query; detail view only).
     `reviews` maps sale id → the open review item waiting on it (routes/orders looks them up).
@@ -437,6 +468,7 @@ def order(
                 to_pick=(s.id in to_pick) if to_pick is not None else None,
                 not_ours=(s.id in settled) if settled is not None else None,
                 retried_by=(retried or {}).get(s.id),
+                buy_now=s.id in (buy_now or ()),
             )
             for s in o.sales
         ]

@@ -27,7 +27,7 @@ from ..models import (
     Show,
     Sku,
 )
-from . import catalog, inventory, rules
+from . import catalog, inventory, refunds, rules, sale_gifts
 from .inventory import Actor
 from .jobs import enqueue, handler, inline
 
@@ -1081,7 +1081,11 @@ def set_sale_status(
         SaleStatus.cancelled,
         SaleStatus.payment_failed,
     ) and _unnamed_in_box(sale)
+    gifts_in_box: list = []
     if new_status in (SaleStatus.cancelled, SaleStatus.payment_failed):
+        # Its gifts (services/sale_gifts.py) close with it: back on the shelf before picking
+        # began, left in the box (and said so in the note below) once it did.
+        gifts_in_box = sale_gifts.close_for_sale(sale, new_status, actor=actor, reason=reason)
         rows = _rows(sale) if sale.status in (SaleStatus.reserved, SaleStatus.paid) else []
         # Paid at the win and still on the shelf: the products not put back yet.
         on_shelf = (
@@ -1140,6 +1144,8 @@ def set_sale_status(
                 "Only a paid sale can be marked shipped, and this one is not paid here yet.",
                 409,
             )
+    if new_status is SaleStatus.paid:
+        sale_gifts.release_hold(sale)  # paid after all: its held gifts stand again, unmoved
     sale.status = new_status
     sale.status_reason = reason
     if sale.order is not None:
@@ -1160,6 +1166,10 @@ def set_sale_status(
                 # Declined, then cancelled: the unit may still be in a box, and the note (and
                 # the reprinted slip's marker) stands until a person has dealt with it.
                 continue
+            if item.reason == refunds.REASON and new_status is SaleStatus.payment_failed:
+                # A declined win can be paid again, and Whatnot's refund still stands then:
+                # only a person's "pack anyway" or "cancel it" (or the sale's cancel) closes it.
+                continue
             item.status = ReviewStatus.dismissed
             item.resolution = {"by": "sale closed"}
         elif new_status is SaleStatus.paid and item.reason in (
@@ -1177,7 +1187,8 @@ def set_sale_status(
             f"{sale.buyer_username}'s {sale.quantity} × "
             f"{sale.item_text or (sale.sku.code if sale.sku else '?')} is "
             f"{new_status.value.replace('_', ' ')} but its order was already {what}. Take it "
-            "out of the package and count it back in Inventory if it is not going out.",
+            "out of the package and count it back in Inventory if it is not going out."
+            + sale_gifts.note(gifts_in_box),
             show_id=sale.show_id,
             sale_id=sale.id,
         )
@@ -1191,9 +1202,25 @@ def set_sale_status(
             f"{sale.buyer_username}'s {sale.quantity} × {sale.item_text or 'win'} is "
             f"{new_status.value.replace('_', ' ')} but its order was already {what}. Take it "
             "out of the package if it is not going out. It is none of the shop's products: "
-            "nothing goes back on the shelf.",
+            "nothing goes back on the shelf." + sale_gifts.note(gifts_in_box),
             show_id=sale.show_id,
             sale_id=sale.id,
+        )
+    elif gifts_in_box:
+        # Only a gift is in the box (the win itself was never picked, or has no product).
+        sale.flagged = True
+        stage = sale.order.status.value if sale.order is not None else "picking"
+        what = {"picking": "being picked"}.get(stage, stage)
+        open_review(
+            sale.organization_id,
+            "closed_after_picking",
+            f"{sale.buyer_username}'s sale is {new_status.value.replace('_', ' ')} but its "
+            f"order was already {what}." + sale_gifts.note(gifts_in_box),
+            show_id=sale.show_id,
+            sale_id=sale.id,
+            # Only the gift is in the box: the win's own unit was never pulled and went back
+            # on the shelf above. The reprinted slip names the gift alone.
+            proposal={sale_gifts.GIFTS_ONLY: True},
         )
     return sale
 
@@ -1234,6 +1261,7 @@ def await_product(sale: Sale) -> bool:
         return False
     if sale.order is not None and sale.order.status is OrderStatus.shipped:
         return False  # the buyer's package left without it: a person decides (as `_repay`)
+    sale_gifts.release_hold(sale)  # its held gifts stand again, unmoved
     sale.status = SaleStatus.detected
     sale.flagged = True
     sale.status_reason = "item not recognised"
@@ -1360,7 +1388,9 @@ def _repay(sale: Sale, *, actor: Actor, reason: str | None) -> None:
 
 def settle_recorded_again(declined: Sale, paid: Sale) -> None:
     """The declined sale's open questions about its payment are answered: Whatnot's paid
-    order for the win was recorded as `paid` (`whatnot/orders._plan`, RECORDED_AGAIN)."""
+    order for the win was recorded as `paid` (`whatnot/orders._plan`, RECORDED_AGAIN). The
+    declined sale's held gifts go with the payment (`sale_gifts.move_held`)."""
+    sale_gifts.move_held(declined, paid)
     for item in db.session.scalars(
         select(ReviewItem).where(
             ReviewItem.sale_id == declined.id,
@@ -2071,6 +2101,20 @@ def refuse_ignoring(item: ReviewItem) -> None:
     _refuse_leaving_unnamed(item.sale)
 
 
+REFUND_ANSWERS = "A refund Whatnot made is answered by a person: cancel the win, or pack it anyway."
+
+
+def refuse_refund_answer(item: ReviewItem, action: str, body: dict, actor) -> None:
+    """Only two answers close an `order_refunded` question, and only a person gives them:
+    "Cancel this win" (set_status cancelled) or "Pack it anyway" (pack_anyway). Not "Ignore"
+    (it would release the box without anyone saying why), not a product, not the AI."""
+    if actor.type != "user":
+        raise ReviewError(REFUND_ANSWERS, 403)
+    if action == "pack_anyway" or (action == "set_status" and body.get("status") == "cancelled"):
+        return
+    raise ReviewError(REFUND_ANSWERS, 409)
+
+
 def refuse_cancelling(sale: Sale | None) -> None:
     """Raise when a person's "set status: cancelled" in Review, or an AI's cancel suggestion
     applied by a person or by the AI (`supervisor.apply_proposal`), would cancel a win Whatnot
@@ -2254,7 +2298,14 @@ def resolve(item: ReviewItem, action: str, body: dict, *, user, actor=None) -> R
     if item.sale is not None:
         db.session.refresh(item.sale, with_for_update=True)
     actor = actor or Actor.user(user)
-    if action == "dismiss":
+    if item.reason == refunds.REASON:
+        refuse_refund_answer(item, action, body, actor)
+    if action == "pack_anyway":
+        # The refund was only for shipping or a discount: the box may go. A person's word,
+        # kept on the item (and audited by the route); nothing else changes.
+        item.status = ReviewStatus.resolved
+        item.resolution = {"action": "pack_anyway"}
+    elif action == "dismiss":
         refuse_ignoring(item)
         item.status = ReviewStatus.dismissed
         item.resolution = {"action": "dismiss"}

@@ -70,7 +70,7 @@ test("connect the shop, compare Whatnot's orders with the show's sales, apply th
         { buyer: 'splitsy', items: [{ title: 'Red bundle', priceCents: 2500 }], minutesAgo: 50 },
         { buyer: 'splitsy', items: [{ title: 'Red bundle', priceCents: 2600 }], minutesAgo: 40 },
       ],
-      // One parcel per buyer is the rule; splitsy's two wins ended up in two open parcels.
+      // Whatnot split splitsy's two wins into two packages: one label per package.
       shipments: [
         { recipient: 'lani808', orders: [0] },
         { recipient: 'newbie', orders: [2] },
@@ -113,36 +113,36 @@ test("connect the shop, compare Whatnot's orders with the show's sales, apply th
   await expect(page.getByTestId('whatnot-applied')).toHaveText('1 payment declined · 3 newly recorded')
   await expect(page.getByTestId('whatnot-apply')).toHaveText('Nothing to apply')
 
-  // Shipping: one package and one label per buyer.
+  // Shipping: one label per Whatnot package.
   await page.getByTestId('show-shipping-link').click()
   await page.getByTestId('shipping-refresh').click()
   await expect(page.getByTestId('ship-lani808').getByTestId('ship-state')).toHaveText('Ready for its label')
-  await expect(page.getByTestId('ship-splitsy').getByTestId('ship-state')).toHaveText('Two open packages: combine them in Seller Hub first')
+  await expect(page.getByTestId('ship-splitsy').getByTestId('ship-state')).toHaveText('More than one package: each has its own label')
   await expect(page.getByTestId('ship-splitsy').getByTestId('ship-package')).toHaveCount(2)
-  // Two labels to make (lani808, newbie); the page asks first and says what it closes.
-  await expect(page.getByTestId('shipping-make-labels')).toHaveText('Make 2 labels')
+  // Four labels to make (lani808, newbie, splitsy's two); the page asks first and says what it closes.
+  await expect(page.getByTestId('shipping-make-labels')).toHaveText('Make 4 labels')
   await shot(page, '3-shipping-before-labels')
   page.once('dialog', async (dialog) => {
     expect(dialog.message()).toContain("closes its buyer's bundle")
     await dialog.accept()
   })
   await page.getByTestId('shipping-make-labels').click()
-  await expect(page.getByTestId('shipping-note')).toContainText('Asked Whatnot for 2 labels')
-  // Whatnot was asked for exactly those two parcels, never either of splitsy's.
+  await expect(page.getByTestId('shipping-note')).toContainText('Asked Whatnot for 4 labels')
+  // Whatnot was asked for exactly those four parcels, each once.
   const made = await request.post('/api/whatnot/fake', { data: { finishLabels: true } })
-  expect(((await made.json()) as { labelsRequested: string[] }).labelsRequested.sort()).toEqual([fake.shipments[0], fake.shipments[1]].sort())
+  expect(((await made.json()) as { labelsRequested: string[] }).labelsRequested.sort()).toEqual([...fake.shipments].sort())
   await page.getByTestId('shipping-refresh').click()
   await expect(page.getByTestId('ship-lani808').getByTestId('ship-state')).toHaveText('Label ready')
   await shot(page, '4-shipping-labels-ready')
-  // "Print labels": both labels as one PDF in a new tab; each is marked printed, and nothing is left to print.
-  await expect(page.getByTestId('shipping-print-labels')).toHaveText('Print 2 labels')
+  // "Print labels": all four labels as one PDF in a new tab; each is marked printed, and nothing is left to print.
+  await expect(page.getByTestId('shipping-print-labels')).toHaveText('Print 4 labels')
   const tab = page.waitForEvent('popup')
   await page.getByTestId('shipping-print-labels').click()
-  await expect(page.getByTestId('shipping-note')).toHaveText('Opened 2 labels to print.')
+  await expect(page.getByTestId('shipping-note')).toHaveText('Opened 4 labels to print.')
   await (await tab).close()
   // The tab was closed before anything was printed: the page still has a way back to that PDF.
   await expect(page.getByTestId('shipping-open-pdf')).toHaveText('Open the last PDF again')
-  await expect(page.getByTestId('shipping-print-state')).toContainText('Every label of this show has been printed (2)')
+  await expect(page.getByTestId('shipping-print-state')).toContainText('Every label of this show has been printed (4)')
   await expect(page.getByTestId('shipping-print-labels')).toHaveCount(0)
   await expect(page.getByTestId('ship-lani808').getByTestId('ship-printed')).toContainText('Label printed')
   await shot(page, '4b-shipping-labels-printed')
@@ -247,7 +247,7 @@ test("connect the shop, compare Whatnot's orders with the show's sales, apply th
   await page.getByRole('link', { name: 'Settings' }).click()
   await expect(page.getByText('Said the Whatnot listing “Mystery crate” is none of the shop\'s products')).toBeVisible()
   await expect(page.getByText("Applied Whatnot's orders to a show: 1 payment declined, 3 sales recorded")).toBeVisible()
-  await expect(page.getByText('Asked Whatnot to make 2 shipping labels')).toBeVisible()
+  await expect(page.getByText('Asked Whatnot to make 4 shipping labels')).toBeVisible()
   await expect(page.getByText('Marked 1 order shipped: the carrier has them')).toBeVisible()
   await expect(page.getByText(`Connected the shop to Whatnot as @shop_${run}`)).toBeVisible()
 })

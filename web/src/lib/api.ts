@@ -329,6 +329,8 @@ export interface Sale {
   quantity: number
   priceCents: number | null
   auctionType: string
+  /** 'buy_it_now' when Whatnot's order says it was bought that way, else null. */
+  saleType?: string | null
   status: SaleStatus
   /** Whatnot says it is paid while its product is still to pick (the winner's pick): the sale
    * still waits here, but it is not unpaid. Null where the server did not look. */
@@ -347,6 +349,8 @@ export interface Sale {
   flagged: boolean
   /** Free gifts packed with this lot ("Gift 2" on the order slips); set by a person. */
   giftCount: number
+  /** Products taken from stock and given with this win, free (never part of its price). Null where the page did not load them. */
+  giftItems?: SaleGiftItem[] | null
   orderId: number | null
   /** The buyer's order status, on a show's sales list only (decides whether the product can still be changed). */
   orderStatus?: OrderStatus | null
@@ -364,6 +368,13 @@ export interface Sale {
   /** What the winner said around the win; only on a show's sales list. */
   chat?: SaleChatLine[]
   createdAt: string
+}
+/** A product given with a win: one unit, taken from stock. */
+export interface SaleGiftItem {
+  id: number
+  /** Set while the win's card is declined: the gift stays out of stock, held. */
+  heldSince?: string | null
+  sku: { id: number; code: string; name: string; productName: string }
 }
 export interface SaleProduct {
   /** The row to change or take off; null for a sale read as its own one product. */
@@ -480,6 +491,8 @@ export interface SlipRow {
   inApp: boolean
   /** False for an app sale Whatnot's Shipments read does not list. */
   onWhatnot: boolean
+  /** Whatnot refunded this win and nobody has answered it in Review: do not pack it. */
+  refunded?: boolean
   /**
    * For a "No Pick" row: what the winner (or the host, about them) said in chat after the win,
    * oldest first. With `saidMore` > 0 it is the first line, then the last ones: that many were
@@ -493,9 +506,13 @@ export interface BuyerSlip {
   orderId: number | null
   orderStatus: OrderStatus | null
   needsReview: boolean
+  /** Whatnot refunded something of this buyer's and nobody has answered it in Review. */
+  refunded?: boolean
   items: number
   gifts: number
   rows: SlipRow[]
+  /** The boxes the rows are packed in: `rows.slice(from, to)`; one box for up to 4 rows. */
+  boxes: { n: number; of: number; from: number; to: number }[]
   /** This buyer on Whatnot's Shipments list; null when not read yet or not listed there. */
   whatnot: { items: number | null; statuses: string[] } | null
 }
@@ -534,6 +551,8 @@ export interface PickItem {
   variant: string
   quantity: number
   orders: number
+  /** How many of `quantity` are gifts given with a win. */
+  gifts?: number
 }
 /** A win Whatnot says is paid whose product is still to pick: a row of the pick list to settle. */
 export interface ToPick {
@@ -681,6 +700,8 @@ export interface WhatnotStatus {
   ordersMode: 'shadow' | 'auto'
   webhooks: { configured: boolean; url: string | null; lastEventAt: string | null; waiting?: number }
   sync: { resource: string; lastOkAt: string | null; failing: boolean }[]
+  /** Recent recordings of shows another Whatnot account than the connected one went live on. */
+  otherAccountRecordings?: number
 }
 export interface Overview {
   shows: ShowTiles[]
@@ -738,9 +759,9 @@ export interface WhatnotCompare {
   applied?: Record<string, number>
 }
 
-// ---------- Shipping: one package and one label per buyer (GET /api/shipping/shows/:id) ----------
+// ---------- Shipping: one label per Whatnot package (GET /api/shipping/shows/:id) ----------
 /** Where a buyer's shipping stands; the page turns the code into words (labels.ts). */
-export type ShippingState = 'none' | 'no_parcel' | 'wait' | 'shared' | 'reading' | 'ready' | 'second' | 'split' | 'hold' | 'pickup' | 'labelled' | 'shipped' | 'failed' | 'other'
+export type ShippingState = 'none' | 'no_parcel' | 'wait' | 'shared' | 'reading' | 'ready' | 'second' | 'hold' | 'pickup' | 'labelled' | 'shipped' | 'failed' | 'other'
 export interface ShippingPackage {
   id: number
   status: string

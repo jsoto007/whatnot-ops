@@ -438,9 +438,17 @@ commands.
   (`/live/<id>`); the clock is only the fallback, never for a recording made on another
   stream's page when the show has its own (`sync.link_recordings`). A link is written with
   `sync.tie`, which leaves `Show.updated_at` alone: that column means "chat last arrived"
-  (the Live pill, the show's length). **One package and one label per
-  buyer per show** (`whatnot/shipping.py`): labels only after the show ended, never
-  for a buyer in two open packages; label PDFs and links are fetched when printed
+  (the Live pill, the show's length). **One label per Whatnot
+  package** (`whatnot/shipping.py`, Javier's call, 2026-12-07, replacing one package and one label
+  per buyer): Whatnot splits a buyer into several shipments itself (by weight, or when the seller
+  splits one in Seller Hub) and each shipment that ships is one package with its own label; a
+  buyer in two open packages is no longer called out. Labels only after the show ended and was
+  read in full; each request is claimed on its own shipment row (`_claim`), so none is asked for
+  twice, and a cancelled parcel or a pickup is no package to label. "Print labels" prints one
+  label per package, in the slips' order (buyers as on the slips, a buyer's packages by
+  shipment id), and an order ships by the carrier's news only when EVERY package that ships has
+  been handed over. A buyer with a paid item in no parcel that ships, or held by Whatnot, or
+  held by an open refund, gets no label for any of their packages. Label PDFs and links are fetched when printed
   and never stored (they show the address). Only the buyer's id and username are kept.
   "Print labels" for a show (`shipping.print_labels`, `POST /api/shipping/shows/<id>/labels/print`)
   joins the next labels not printed yet into one PDF in memory, in the order of the order
