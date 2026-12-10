@@ -27,6 +27,7 @@ from .sales import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleGift,
     SaleItem,
     SaleStatus,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "ReviewStatus",
     "Role",
     "Sale",
+    "SaleGift",
     "SaleItem",
     "SaleStatus",
     "Show",

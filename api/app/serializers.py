@@ -224,6 +224,30 @@ def _order_status(s) -> str | None:
     return s.order.status.value
 
 
+def _gift_items(s) -> list[dict] | None:
+    """The gifts that go with this win (services/sale_gifts.py): a product taken from stock,
+    free. Never part of its price. None where the caller did not load them."""
+    from sqlalchemy import inspect
+
+    if "open_gifts" in inspect(s).unloaded:
+        return None
+    return [
+        {
+            "id": gift.id,
+            # Held for a declined card (Javier's call, 2026-12-07): out of stock, off the pick
+            # list and the slips until the win is paid or cancelled.
+            "heldSince": gift.held_since.isoformat() if gift.held_since else None,
+            "sku": {
+                "id": gift.sku.id,
+                "code": gift.sku.code,
+                "name": gift.sku.name,
+                "productName": gift.sku.product.name,
+            },
+        }
+        for gift in s.open_gifts
+    ]
+
+
 def _listing(s) -> dict | None:
     from .models import SaleStatus
     from .services.whatnot import catalog
@@ -313,6 +337,8 @@ def sale(
         "statusReason": s.status_reason,
         "flagged": s.flagged,
         "giftCount": s.gift_count,
+        # Products given with this win, taken from stock (never part of what it is worth).
+        "giftItems": _gift_items(s),
         "orderId": s.order_id,
         # The buyer's order status, only where the caller loaded `Sale.order` (the show's
         # sales list: it decides whether "Change product" is offered). None otherwise.

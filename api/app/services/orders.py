@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, literal, select, union_all
 from sqlalchemy.orm import aliased
 
 from ..db import db
@@ -15,6 +15,7 @@ from ..models import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleGift,
     SaleStatus,
     Show,
     Sku,
@@ -771,14 +772,41 @@ def pick_list(show: Show) -> list[dict]:
     from . import sale_items
 
     line = sale_items.lines()  # a win with two products pulls two products
-    rows = db.session.execute(
-        select(Sku, func.sum(line.c.quantity), func.count(func.distinct(Sale.order_id)))
-        .join(line, line.c.sku_id == Sku.id)
+    # A gift (services/sale_gifts.py) is pulled from the shelf like any product: its own rows
+    # beside the win's products, whatever the win's payment, counted apart in `gifts`.
+    items = (
+        select(
+            line.c.sale_id.label("sale_id"),
+            line.c.sku_id.label("sku_id"),
+            line.c.quantity.label("quantity"),
+            literal(0).label("gift"),
+        )
         .join(Sale, Sale.id == line.c.sale_id)
+        .where(Sale.status.in_((SaleStatus.paid, SaleStatus.fulfilled)))
+    )
+    gifts = (
+        select(
+            SaleGift.sale_id.label("sale_id"),
+            SaleGift.sku_id.label("sku_id"),
+            SaleGift.quantity.label("quantity"),
+            SaleGift.quantity.label("gift"),
+        )
+        .join(Sale, Sale.id == SaleGift.sale_id)
+        .where(SaleGift.closed_at.is_(None), Sale.status.in_(STANDING))
+    )
+    pulled = union_all(items, gifts).subquery("pulled")
+    rows = db.session.execute(
+        select(
+            Sku,
+            func.sum(pulled.c.quantity),
+            func.count(func.distinct(Sale.order_id)),
+            func.sum(pulled.c.gift),
+        )
+        .join(pulled, pulled.c.sku_id == Sku.id)
+        .join(Sale, Sale.id == pulled.c.sale_id)
         .join(Order, Order.id == Sale.order_id)
         .where(
             Sale.show_id == show.id,
-            Sale.status.in_((SaleStatus.paid, SaleStatus.fulfilled)),
             Order.status.in_(
                 (OrderStatus.open, OrderStatus.paid, OrderStatus.picking, OrderStatus.packed)
             ),
@@ -800,8 +828,10 @@ def pick_list(show: Show) -> list[dict]:
             "variant": sku.name,
             "quantity": int(q),
             "orders": int(n),
+            # How many of `quantity` are gifts given with a win (never sold).
+            "gifts": int(gift),
         }
-        for sku, q, n in rows
+        for sku, q, n, gift in rows
     ]
 
 

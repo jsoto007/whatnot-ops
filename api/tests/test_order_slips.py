@@ -331,6 +331,8 @@ def test_gift_rows_count_as_rows_in_a_box(app, world):
     assert len(rows) == 3 + len(gifts) and len(gifts) >= 1
     last = b["boxes"][-1]["to"]
     assert last == len(rows)
+    # A giveaway belongs to no win: an item of its own, so the plain every-4 cut applies
+    # ("Fill to 4, allow 5" is only for a win and the gifts given with it).
     assert len(b["boxes"]) == (len(rows) + 3) // 4
 
 
@@ -470,3 +472,61 @@ def test_only_pack_keeps_a_buyer_whatnot_split_whole(app, world):
     assert [x["of"] for x in every[0]["boxes"]] == [2, 2]
     assert [b["username"] for b in packed] in ([], ["jess88"])
     assert all(len(b["boxes"]) == 2 for b in packed)
+
+
+# ---------- gifts in the boxes (Javier, 2026-12-07) ----------
+
+
+def _gift(app, world, buyer, lot):
+    """Give `buyer`'s win "Quick Hit <lot>" a made-up gift product."""
+    from app.models import MovementKind
+    from app.services import catalog, inventory, pipeline, sale_gifts
+
+    with app.app_context():
+        sku = catalog.create_product(world["org"], "Blue bundle", skus=[{"code": "BLUE"}]).skus[0]
+        inventory.move(sku.id, MovementKind.restock, 3, source_type="test", source_id="seed-blue")
+        sale = next(
+            s
+            for s in db.session.scalars(select(Sale).where(Sale.buyer_username == buyer))
+            if f"Quick Hit {lot}" in (s.item_text or "")
+        )
+        sale_gifts.add(sale, sku, actor=pipeline.RULE_ACTOR)
+        db.session.commit()
+
+
+def test_a_gift_goes_in_its_wins_package_and_makes_no_extra_box(app, world):
+    world["say"](app, _wins("jess88", 2))
+    run(app, world["show"])
+    _lots(app, world, "jess88", ["a", "b"])
+    _gift(app, world, "jess88", 2)
+    b = _slip(build(app, world["show"]), "jess88")
+    assert _boxed(b) == [["Quick Hit 1"], ["Quick Hit 2", "Gift"]]
+    assert [(x["n"], x["of"]) for x in b["boxes"]] == [(1, 2), (2, 2)]  # no box 3
+    assert b["items"] == 3
+
+
+def test_in_fours_a_win_and_its_gift_are_never_split(app, world):
+    world["say"](app, _wins("jess88", 4))
+    run(app, world["show"])
+    _gift(app, world, "jess88", 4)
+    b = _slip(build(app, world["show"]), "jess88")
+    # Javier, 2026-12-07: "Fill to 4, allow 5": one box of 5, the gift stays with its win.
+    assert _boxed(b) == [["Quick Hit 1", "Quick Hit 2", "Quick Hit 3", "Quick Hit 4", "Gift"]]
+    assert [(x["n"], x["of"]) for x in b["boxes"]] == [(1, 1)]
+
+
+def test_slip_boxes_fill_to_four_and_allow_five():
+    def kinds(rows):
+        return [[r["kind"] for r in b] for b in order_slips.slip_boxes(rows)]
+
+    sale = {"kind": "sale"}
+    gift = {"kind": "gift", "giftOf": 1}  # given with the win above it (sale_gifts)
+    giveaway = {"kind": "gift"}  # a giveaway: no win, an item of its own
+    # 3 wins, a win with a gift, then 2 wins: the box of 4 takes the gift, 2 left over.
+    rows = [sale] * 3 + [sale, gift] + [sale] * 2
+    assert kinds(rows) == [["sale"] * 4 + ["gift"], ["sale"] * 2]
+    # A win with two gifts may take a box to 6; a gift is never cut from its win.
+    assert kinds([sale] * 3 + [sale, gift, gift]) == [["sale"] * 4 + ["gift"] * 2]
+    assert [len(b) for b in order_slips.slip_boxes([sale] * 10)] == [4, 4, 2]
+    # Giveaways never stretch a box: 4 wins and 3 giveaways are 4 + 3.
+    assert [len(b) for b in order_slips.slip_boxes([sale] * 4 + [giveaway] * 3)] == [4, 3]

@@ -18,6 +18,7 @@ from ..models import (
     ParsedEvent,
     Product,
     Sale,
+    SaleGift,
     SaleItem,
     Show,
     Sku,
@@ -366,6 +367,10 @@ def build(
             .selectinload(Sale.open_items)
             .selectinload(SaleItem.sku)
             .selectinload(Sku.product),
+            selectinload(Order.sales)
+            .selectinload(Sale.open_gifts)
+            .selectinload(SaleGift.sku)
+            .selectinload(Sku.product),
         )
         .order_by(Order.id)
     )
@@ -389,6 +394,21 @@ def build(
                         part["quantity"],
                         o.tracking or "",
                         o.notes or "",
+                    ]
+                )
+            # A product given with the win: its own row under the buyer, the word "Gift" and no
+            # price (a gift is never money). The words are text like every cell.
+            for gift in s.open_gifts:
+                rows.append(
+                    [
+                        o.show.show_date.isoformat(),
+                        o.buyer_username,
+                        activity.word(activity.ORDER_STATUS, o.status),
+                        gift.sku.code,
+                        gift.sku.product.name,
+                        gift.quantity,
+                        o.tracking or "",
+                        "Gift" + (f". {o.notes}" if o.notes else ""),
                     ]
                 )
     _sheet(

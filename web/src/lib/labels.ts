@@ -444,3 +444,14 @@ export const TIER_LABEL: Record<BuyerTier, string> = {
 
 /** A big buyer's slips are cut into boxes: the slip title says which box this one is. */
 export const boxWords = (n: number, of: number) => `Box ${n} of ${of}`
+
+/** Gifts with a win: a real product taken from stock, free (api/app/services/sale_gifts.py). */
+export const GIFT_EMOJI = '🎁'
+export const GIFT_TOGGLE_LABEL = 'Give as a gift'
+export const GIFT_TAKE_OFF = 'Take the gift off'
+/** Shown beside a gift whose win's card was declined: it stays set aside for 30 days. */
+export const GIFT_HELD_NOTE = 'held while the card is declined'
+/** What the dialogs say after a gift is given: the packer is told when picking had begun. */
+export const giftGivenWords = (product: string, buyer: string, picked: boolean): string =>
+  `${GIFT_EMOJI} ${product} added as a gift for ${buyer}.${picked ? ' Picking had begun: add it to the package.' : ''}`
+export const giftTakenOffWords = (product: string, buyer: string): string => `${GIFT_EMOJI} ${product} is off ${buyer}'s order and back in stock.`

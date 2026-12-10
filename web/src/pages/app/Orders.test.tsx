@@ -697,3 +697,32 @@ test('a win Whatnot refunded wears a Refunded badge on its row and says the box 
   expect(within(row).getByTestId('refunded-note-made_up_refund')).toHaveTextContent('do not pack it until someone checks in Review')
   expect(row).not.toHaveTextContent('order_refunded')
 })
+
+test('a win’s gifts show on its row with 🎁, a gift can be given from the menu, and one taken off', async () => {
+  const BLUE = { id: 8, code: 'BB-01', name: '', productName: 'Beauty Blind Bag' }
+  const gifted: Order[] = [
+    order({
+      id: 8,
+      buyer: 'gift_buyer_1',
+      status: 'paid',
+      verified: true,
+      sales: [sale({ buyer: 'gift_buyer_1', orderId: 8, sku: RED, item: '$1 BEAUTY PULLS #540', lot: 540, status: 'paid', paidAt: '2026-11-08T03:14:00Z', giftItems: [{ id: 91, sku: BLUE }] })],
+    }),
+  ]
+  mount(undefined, '/app/orders?view=pack', gifted)
+  const row = await screen.findByTestId('order-gift_buyer_1')
+  expect(within(row).getByTestId('gift-line')).toHaveTextContent('🎁')
+  expect(within(row).getByTestId('gift-line')).toHaveTextContent('Beauty Blind Bag')
+  // The win itself still reads as one product at its own price: a gift is no part of it.
+  expect(row).toHaveTextContent('1 × $1 Beauty Pulls')
+  fireEvent.click(within(row).getByRole('button', { name: 'More for gift_buyer_1' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Give a gift with lot #540/ }))
+  expect(await screen.findByRole('button', { name: 'Give as a gift' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(row).getByRole('button', { name: 'More for gift_buyer_1' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Take the gift off: Beauty Blind Bag/ }))
+  await waitFor(() => {
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls
+    expect(calls.some(([url, init]) => init?.method === 'DELETE' && url === `/api/orders/sales/${gifted[0]!.sales![0]!.id}/gift-items/91`)).toBe(true)
+  })
+})

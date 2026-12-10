@@ -59,7 +59,7 @@ from ..models import (
     WhatnotShipment,
 )
 from ..models.orders import FULFILLMENT
-from . import audit, orders, pipeline
+from . import audit, orders, pipeline, sale_gifts
 from .inventory import Actor
 
 # Chat this recent means the laptop may still be recording: deleting now would have its
@@ -469,6 +469,10 @@ def delete_laptop_data(org_id: int, show_id: int, *, user) -> dict:
         in_package += _in_package(sale)
         pipeline.set_sale_status(sale, SaleStatus.cancelled, reason=REASON, actor=actor)
         cancelled += 1
+    # A declined sale keeps its gifts held (sale_gifts.close_for_sale): the sale is about to be
+    # deleted, which would cascade the rows away with their units still out of stock.
+    for sale in sales:
+        sale_gifts.release(sale, actor=actor, why=REASON)
     db.session.flush()
 
     laptop_ids = [s.id for s in sales]

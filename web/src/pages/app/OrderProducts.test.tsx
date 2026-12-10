@@ -101,3 +101,24 @@ test('without the review permission the products are not offered for change', as
   await screen.findByText(/made_up_kat · 2026-11-07/)
   expect(screen.queryByTestId('order-products')).toBeNull()
 })
+
+test('the order page lists a win’s gifts with 🎁 and takes one off', async () => {
+  const withGift = { ...paid, giftItems: [{ id: 91, sku: { id: 8, code: 'BLUE', name: '', productName: 'Blue bundle' } }] } as unknown as Sale
+  const calls = mount(order({ sales: [withGift] }), ['orders.view', 'review.act'], { changed: true })
+  const gift = await screen.findByTestId('order-gift')
+  expect(gift).toHaveTextContent('🎁')
+  expect(gift).toHaveTextContent('Blue bundle')
+  expect(gift).toHaveTextContent('gift · no charge')
+  // The gift is a row on the slip, counted among its items, and the win's money is unchanged.
+  expect(screen.getByTestId('slip-stock-gift')).toHaveTextContent('Blue bundle')
+  expect(screen.getByTestId('slip-title')).toHaveTextContent('2 Items')
+  fireEvent.click(within(gift).getByRole('button', { name: 'Take the gift off: Blue bundle' }))
+  await waitFor(() => expect(calls).toEqual([{ method: 'DELETE', url: '/api/orders/sales/51/gift-items/91', body: null }]))
+})
+
+test('a shipped order offers no way to take a gift off', async () => {
+  const withGift = { ...paid, giftItems: [{ id: 91, sku: { id: 8, code: 'BLUE', name: '', productName: 'Blue bundle' } }] } as unknown as Sale
+  mount(order({ status: 'shipped', sales: [withGift] }))
+  await screen.findByTestId('packing-slip')
+  expect(screen.queryByRole('button', { name: /Take the gift off/ })).toBeNull()
+})

@@ -182,6 +182,7 @@ def test_fulfilment_flow_pick_pack_ship_and_pick_list(app, world):
                 "variant": "",
                 "quantity": 3,
                 "orders": 2,
+                "gifts": 0,
             }
         ]
         o = db.session.scalar(select(Order).where(Order.buyer_username == "lani808"))
@@ -201,6 +202,7 @@ def test_fulfilment_flow_pick_pack_ship_and_pick_list(app, world):
                 "variant": "",
                 "quantity": 1,
                 "orders": 1,
+                "gifts": 0,
             }
         ]
         # a cancel line after shipping flags, releases nothing

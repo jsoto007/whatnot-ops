@@ -38,7 +38,7 @@ from ...models import (
     WhatnotOrderItem,
     WhatnotShow,
 )
-from .. import jobs, pipeline, reconcile
+from .. import jobs, pipeline, reconcile, sale_gifts
 from ..catalog import norm_alias
 from ..orders import STANDING
 from ..reconcile import Plan, Row
@@ -1182,6 +1182,12 @@ def _answer_paid_retries(show_ids: list[int]) -> None:
     if not found:
         return
     retried = orders.paid_on_retry([sale for _, sale in found])
+    # The win stands as the retry's own sale: the declined sale's held gifts go with it
+    # (a write, here, never on a read; nothing happens for one already moved).
+    for declined in {sale.id: sale for _, sale in found if sale.id in retried}.values():
+        paid = db.session.get(Sale, retried[declined.id])
+        if paid is not None:
+            sale_gifts.move_held(declined, paid)
     asking = {sale.id for item, sale in found if item.status is ReviewStatus.open}
     for item, sale in found:
         if item.status is ReviewStatus.open and sale.id in retried:

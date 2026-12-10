@@ -46,6 +46,7 @@ from ..models import (
     ReviewItem,
     ReviewStatus,
     Sale,
+    SaleGift,
     SaleItem,
     SaleStatus,
     Show,
@@ -54,7 +55,16 @@ from ..models import (
     WhatnotShipment,
     WhatnotShow,
 )
-from . import giveaways, order_board, refunds, rules, sale_chat, sale_items, shipments
+from . import (
+    giveaways,
+    order_board,
+    refunds,
+    rules,
+    sale_chat,
+    sale_gifts,
+    sale_items,
+    shipments,
+)
 from .orders import STANDING, settled_unnamed_ids
 from .whatnot import connection, watch
 from .whatnot.shipping import _ships
@@ -218,7 +228,16 @@ def slip_boxes(rows: list, packages: list | None = None) -> list[list]:
     when the row is in none that ships, or nothing is known). With two or more distinct
     packages, one box per package in package (shipment id) order, each with its rows in win
     order, the rows in no package together in a last box. Otherwise one box up to `BOX_SIZE`
-    rows, else consecutive chunks of `BOX_SIZE`. The one place to change how boxes are cut."""
+    rows, else consecutive chunks of `BOX_SIZE`. The one place to change how boxes are cut.
+
+    A gift given with a win (a `kind == "gift"` row with `giftOf`) is a row like any item and
+    goes in its win's box, never cut away from it; a giveaway row belongs to no win and is an
+    item of its own. In the every-`BOX_SIZE` cut Javier chose "Fill to 4, allow 5"
+    (2026-12-07): a win and its gifts form one unit that joins the current box while that box
+    holds fewer than `BOX_SIZE` rows, so a box may end with 5 (or more for a win with several
+    gifts); a new box starts only once the current one holds `BOX_SIZE` or more. In package
+    mode a gift carries its win's package (set where the gift row is made), so it lands in the
+    win's box and no extra box appears for it."""
     keys = packages if packages is not None and len(packages) == len(rows) else [None] * len(rows)
     named = sorted({k for k in keys if k is not None})
     if len(named) >= 2:
@@ -227,7 +246,21 @@ def slip_boxes(rows: list, packages: list | None = None) -> list[list]:
         return boxes + ([rest] if rest else [])
     if len(rows) <= BOX_SIZE:
         return [list(rows)]
-    return [list(rows[i : i + BOX_SIZE]) for i in range(0, len(rows), BOX_SIZE)]
+    units: list[list] = []
+    for r in rows:
+        # Only a gift given WITH a win (`giftOf`, `sale_gifts`) joins its win's unit. A
+        # giveaway row (Whatnot's, or one read from chat) belongs to no win: an item of its own.
+        if isinstance(r, dict) and r.get("giftOf") is not None and units:
+            units[-1].append(r)
+        else:
+            units.append([r])
+    boxes: list[list] = []
+    for unit in units:
+        if boxes and len(boxes[-1]) < BOX_SIZE:
+            boxes[-1].extend(unit)
+        else:
+            boxes.append(list(unit))
+    return boxes
 
 
 _GIVEAWAY = re.compile(r"give\s*-?\s*away|gift", re.I)
@@ -456,14 +489,83 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
                     **pick_chat(chat.get(s.id, []), product, first),
                 }
             )
+    # The gifts a person gave with a win (services/sale_gifts.py): a product from stock, a
+    # "Gift" row right under its win, counted as an item like a giveaway row; never a price.
+    by_id = {s.id: s for s in sales}
+    for gift in db.session.scalars(
+        select(SaleGift)
+        .join(Sale, Sale.id == SaleGift.sale_id)
+        .where(
+            Sale.show_id == show.id,
+            Sale.status.in_(STANDING),
+            SaleGift.closed_at.is_(None),
+        )
+        .options(selectinload(SaleGift.sku).selectinload(Sku.product))
+        .order_by(SaleGift.id)
+    ):
+        sale = by_id.get(gift.sale_id)
+        if sale is None:
+            continue
+        rows = buyer(sale.buyer_username)["rows"]
+        at = next(
+            (
+                i
+                for i in range(len(rows) - 1, -1, -1)
+                if sale.id in (rows[i].get("saleId"), rows[i].get("giftOf"))
+            ),
+            None,
+        )
+        rows.insert(
+            len(rows) if at is None else at + 1,
+            {
+                "kind": "gift",
+                "saleId": None,
+                "giftOf": sale.id,  # the win it goes with: the next gift goes under this one
+                # Same parcel as its win, so it is in that box and never makes a box of its own.
+                "package": None if at is None else rows[at].get("package"),
+                "auction": "Gift",
+                "product": _sku_name(gift.sku),
+                "matched": True,
+                "giftCount": 0,
+                "priceCents": None,
+                "continued": False,
+                "whatnotOrder": None,
+                "inApp": True,
+                "onWhatnot": True,
+                "said": [],
+                "saidMore": 0,
+            },
+        )
+    taken_out_gifts = sale_gifts.left_in_box([s.id for s in closed_after_picking])
+    # A win whose own unit never was in the box: only its gift is to be taken out.
+    gift_only = (
+        set(
+            db.session.scalars(
+                select(ReviewItem.sale_id).where(
+                    ReviewItem.sale_id.in_([s.id for s in closed_after_picking]),
+                    ReviewItem.status == ReviewStatus.open,
+                    ReviewItem.reason == CLOSED_AFTER_PICKING,
+                    ReviewItem.proposal[sale_gifts.GIFTS_ONLY].as_boolean().is_(True),
+                )
+            )
+        )
+        if closed_after_picking
+        else set()
+    )
     for s in closed_after_picking:
         word = CLOSED[s.status]
+        left = taken_out_gifts.get(s.id)
         buyer(s.buyer_username)["rows"].append(
             {
                 "kind": "sale",
                 "saleId": None,  # nothing to edit: a closed win has no gifts to set
                 "auction": rules.lot_label(s.item_text, s.auction_type),
-                "product": f"{word.upper()}, take it out: {product_label(s)}",
+                "product": (
+                    f"{word.upper()}, take its gift out: {', '.join(left or [])}"
+                    if s.id in gift_only
+                    else f"{word.upper()}, take it out: {product_label(s)}"
+                    + (f" (and its gift: {', '.join(left)})" if left else "")
+                ),
                 "matched": True,
                 "giftCount": 0,
                 "priceCents": None,

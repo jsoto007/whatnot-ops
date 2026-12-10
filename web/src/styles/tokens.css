@@ -64,6 +64,10 @@
   --giveaway: rgba(255, 45, 146, 0.12);
   --giveaway-ink: #a3165f;
   --tier-gold: #d4a017;
+  /* The 🎁 button beside a product picker: grey when off, golden when a gift is selected. */
+  --gift-gold: #e0a800;
+  --gift-gold-soft: rgba(224, 168, 0, 0.2);
+  --gift-gold-ink: #6b4f00;
   --tier-silver: #a7afb8;
   --tier-copper: #b8733a;
   --tier-ink: #ffffff;

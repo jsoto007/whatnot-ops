@@ -1,11 +1,13 @@
-import { useContext, useState, type ReactNode } from 'react'
+import { useContext, useRef, useState, type ReactNode } from 'react'
 import { AuthContext } from '../auth/context'
 import { useQuery } from '@tanstack/react-query'
 import { Modal } from './Modal'
 import { SkuPicker } from './SkuPicker'
 import { ApiError, api, apiGet, money, type Product, type Sale, type Sku } from '../lib/api'
 import { fmtDate, plural } from '../lib/format'
-import { lotText } from '../lib/labels'
+import { giftGivenWords, lotText } from '../lib/labels'
+import { giveGift, newRequestId } from '../lib/gifts'
+import { GiftToggle } from './GiftToggle'
 
 type PickerSku = Sku & { productName: string }
 
@@ -44,8 +46,11 @@ export interface PickerTarget {
  * "Which product is “$1 BEAUTY PULLS #520”?" for one buyer's lot. The pick lands on that lot
  * alone unless the person ticks the box for the other lots of the show with the same title.
  * `context`: what to keep in view while choosing (the show page passes what the winner said).
+ * `giftFor`: the sale the buyer's gift would go with. It shows the 🎁 button: with it on, the
+ * chosen product is added as a gift for that sale (a unit leaves stock, no money moves) and the
+ * sale's own product is left alone.
  */
-export function ProductPicker({ target, context, onClose, onDone }: { target: PickerTarget; context?: ReactNode; onClose: () => void; onDone: (msg: string) => void | Promise<void> }) {
+export function ProductPicker({ target, context, giftFor, onClose, onDone }: { target: PickerTarget; context?: ReactNode; giftFor?: { saleId: number }; onClose: () => void; onDone: (msg: string) => void | Promise<void> }) {
   const { sale, buyer, showDate, reviewId } = target
   // A lot whose title says the winner chooses ("CHOOSE ANY…") is a different product for every
   // winner: one product for all of them is never offered (the server refuses it too).
@@ -69,18 +74,27 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
   const [applyAll, setApplyAll] = useState(!!target.applyToSimilar && similar.length > 0)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [gift, setGift] = useState(false)
+  // One id per dialog: a double click or a retry of the same gift finds the first one.
+  const giftRequest = useRef(newRequestId())
   const chosen = skuId ? skus.find((s) => String(s.id) === skuId) : undefined
   const recent = readRecent()
     .map((id) => skus.find((s) => s.id === id))
     .filter((s): s is PickerSku => !!s && String(s.id) !== skuId)
   const title = sale.itemTitle || sale.item
-  const units = sale.quantity + (applyAll ? similar.reduce((n, s) => n + s.quantity, 0) : 0)
+  const units = gift ? 1 : sale.quantity + (applyAll ? similar.reduce((n, s) => n + s.quantity, 0) : 0)
 
   const submit = async () => {
     if (!chosen) return
     setBusy(true)
     setError(null)
     try {
+      if (gift && giftFor) {
+        const g = await giveGift(giftFor.saleId, chosen.id, giftRequest.current)
+        pushRecent(chosen.id)
+        await onDone(giftGivenWords(chosen.productName, buyer, g.picked))
+        return
+      }
       // The other lots are named by id: exactly the ones this dialog listed, never a lot that
       // appeared after it opened. The server re-checks each is still a similar open lot.
       const applyTo = applyAll ? similar.map((s) => s.review?.id).filter((id): id is number => id != null) : undefined
@@ -119,7 +133,7 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
             Cancel
           </button>
           <button type="button" className="btn primary" onClick={submit} disabled={!chosen || busy} data-testid="use-product">
-            {applyAll ? `Use it for ${plural(1 + similar.length, 'lot', 'lots')}` : 'Use it for this lot'}
+            {gift ? 'Add it as a gift' : applyAll ? `Use it for ${plural(1 + similar.length, 'lot', 'lots')}` : 'Use it for this lot'}
           </button>
         </>
       }
@@ -127,9 +141,10 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
       <div className="product-picker">
         {context}
         <div className="sku-field">
-          <span className="sku-label">Product</span>
+          <span className="sku-label">{gift ? 'Gift' : 'Product'}</span>
           <SkuPicker skus={skus} value={skuId} onChange={setSkuId} label={`Product for ${buyer}'s ${lotText(sale)}`} />
         </div>
+        {giftFor && <GiftToggle on={gift} onChange={setGift} disabled={busy} />}
         {recent.length > 0 && !chosen && (
           <div className="recent-row" aria-label="Recent products">
             <span className="small muted">Recent</span>
@@ -143,7 +158,7 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
         )}
         {chosen && (
           <p className="small muted stock-note" data-testid="stock-note">
-            <b>{chosen.available}</b> available · {plural(units, 'unit', 'units')} will be sold from it
+            <b>{chosen.available}</b> available · {gift ? '1 unit will leave stock as a gift' : `${plural(units, 'unit', 'units')} will be sold from it`}
             {chosen.available - units < 0 && (
               <>
                 {' '}
@@ -152,7 +167,7 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
             )}
           </p>
         )}
-        {canLink && (
+        {!gift && canLink && (
           <label className="field check">
             <input type="checkbox" checked={linkListing} onChange={(e) => setLinkListing(e.target.checked)} data-testid="link-listing" />
             <span>
@@ -164,7 +179,7 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
             </span>
           </label>
         )}
-        {canRemember && (
+        {!gift && canRemember && (
           <label className="field check">
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
             <span>
@@ -172,7 +187,7 @@ export function ProductPicker({ target, context, onClose, onDone }: { target: Pi
             </span>
           </label>
         )}
-        {similar.length > 0 && (
+        {!gift && similar.length > 0 && (
           <label className="field check">
             <input type="checkbox" checked={applyAll} onChange={(e) => setApplyAll(e.target.checked)} data-testid="apply-similar" />
             <span>

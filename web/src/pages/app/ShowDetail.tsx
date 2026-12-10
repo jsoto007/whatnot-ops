@@ -536,6 +536,7 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
           // "also use it for the other lots" box is not offered (Orders and Review offer it).
           target={{ sale: picking, buyer: picking.buyer, showDate: picking.showDate, reviewId: picking.review.id, similar: [] }}
           context={<WinnerSaid sale={picking} />}
+          giftFor={{ saleId: picking.id }}
           onClose={() => setPicking(null)}
           onDone={named}
         />

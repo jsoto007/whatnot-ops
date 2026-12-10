@@ -2,6 +2,7 @@ import uuid
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
 
 from .. import serializers
@@ -13,6 +14,7 @@ from ..models import (
     ParsedEvent,
     ReviewItem,
     Sale,
+    SaleGift,
     SaleItem,
     Show,
     Sku,
@@ -29,6 +31,7 @@ from ..services import (
     pipeline,
     ratelimit,
     reconcile,
+    sale_gifts,
     sale_items,
     sale_mode,
 )
@@ -77,6 +80,11 @@ def _loaded():
         selectinload(Order.sales)
         .selectinload(Sale.open_items)
         .selectinload(SaleItem.sku)
+        .selectinload(Sku.product),
+        # The gifts that go with each win (services/sale_gifts.py): loaded here, never per row.
+        selectinload(Order.sales)
+        .selectinload(Sale.open_gifts)
+        .selectinload(SaleGift.sku)
         .selectinload(Sku.product),
         selectinload(Order.sales).selectinload(Sale.event).selectinload(ParsedEvent.message),
         selectinload(Order.sales).selectinload(Sale.show),
@@ -454,6 +462,7 @@ def _fresh(sale: Sale) -> dict:
     """The sale as it now stands, with every product it holds (the rows just changed)."""
     db.session.refresh(sale)
     sale.open_items  # noqa: B018 - load them, so the answer lists them
+    sale.open_gifts  # noqa: B018 - and its gifts
     return serializers.sale(sale)
 
 
@@ -572,6 +581,156 @@ def remove_sale_product(sale_id: int, row_id: int):
         target_id=sale.id,
         details={"buyer": sale.buyer_username, "product": code, "picked": result["picked"]},
     )
+    db.session.commit()
+    return jsonify({"sale": _fresh(sale), **result})
+
+
+def _changing_just_now():
+    """A deadlock with a cancel or decline of the same sale: Postgres rolled this request back
+    whole (no unit moved), so it can simply be sent again."""
+    db.session.rollback()
+    return jsonify({"error": "This sale was changing just now. Try again in a moment."}), 409
+
+
+def _gift_sale(sale_id: int) -> Sale | None:
+    sale = db.session.get(Sale, sale_id)
+    return sale if sale is not None and sale.organization_id == g.u.organization_id else None
+
+
+@bp.post("/sales/<int:sale_id>/gift-items")
+@require("review.act")
+def add_sale_gift(sale_id: int):
+    """Give the buyer a product from stock as a gift with this win (the 🎁 button). One unit
+    leaves the shelf; the price and the win's money do not change. `requestId` makes a retry
+    harmless."""
+    sale = _gift_sale(sale_id)
+    if sale is None:
+        return jsonify({"error": "sale not found"}), 404
+    d = _body()
+    sku_id = _whole(d.get("skuId"))
+    if not sku_id:
+        return jsonify({"error": "Choose a product."}), 400
+    try:
+        sku = catalog.get_sku(g.u.organization_id, sku_id)
+        result = sale_gifts.add(
+            sale,
+            sku,
+            actor=Actor.user(g.u),
+            user_id=g.u.id,
+            request_id=d.get("requestId"),
+        )
+    except (catalog.CatalogError, sale_gifts.GiftError, InventoryError) as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), getattr(e, "status", 400)
+    except OperationalError:
+        return _changing_just_now()
+    if not result["replayed"]:
+        if result["picked"]:
+            _packers_note(
+                sale,
+                f"{sale.buyer_username}'s order got a gift, {sku.code}, after it was already "
+                "being picked. Add it to the package.",
+            )
+        audit.record(
+            g.u.organization_id,
+            "sale.gift_added",
+            user=g.u,
+            target_type="sale",
+            target_id=sale.id,
+            details={
+                "buyer": sale.buyer_username,
+                "product": sku.code,
+                "picked": result["picked"],
+            },
+        )
+    db.session.commit()
+    return jsonify({"sale": _fresh(sale), **result})
+
+
+@bp.put("/sales/<int:sale_id>/gift-items/<int:gift_id>")
+@require("review.act")
+def change_sale_gift(sale_id: int, gift_id: int):
+    """Give another product as that gift: the old unit goes back, a new one leaves."""
+    sale = _gift_sale(sale_id)
+    if sale is None:
+        return jsonify({"error": "sale not found"}), 404
+    sku_id = _whole(_body().get("skuId"))
+    if not sku_id:
+        return jsonify({"error": "Choose a product."}), 400
+    try:
+        sku = catalog.get_sku(g.u.organization_id, sku_id)
+        result = sale_gifts.change(sale, gift_id, sku, actor=Actor.user(g.u), user_id=g.u.id)
+    except (catalog.CatalogError, sale_gifts.GiftError, InventoryError) as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), getattr(e, "status", 400)
+    except OperationalError:
+        return _changing_just_now()
+    if result["changed"]:
+        names = dict(
+            db.session.execute(
+                select(Sku.id, Sku.code).where(Sku.id.in_([result["from"], result["to"]]))
+            ).all()
+        )
+        if result["picked"]:
+            _packers_note(
+                sale,
+                f"{sale.buyer_username}'s gift {names[result['from']]} was changed to "
+                f"{names[result['to']]} after its order was already being picked. Swap it in "
+                f"the package, and put the {names[result['from']]} back on the shelf: it is "
+                "already back in stock.",
+            )
+        audit.record(
+            g.u.organization_id,
+            "sale.gift_changed",
+            user=g.u,
+            target_type="sale",
+            target_id=sale.id,
+            details={
+                "buyer": sale.buyer_username,
+                "from": names[result["from"]],
+                "to": names[result["to"]],
+                "picked": result["picked"],
+            },
+        )
+    db.session.commit()
+    return jsonify({"sale": _fresh(sale), **result})
+
+
+@bp.delete("/sales/<int:sale_id>/gift-items/<int:gift_id>")
+@require("review.act")
+def remove_sale_gift(sale_id: int, gift_id: int):
+    """Take a gift off: its unit goes back on the shelf."""
+    sale = _gift_sale(sale_id)
+    if sale is None:
+        return jsonify({"error": "sale not found"}), 404
+    try:
+        result = sale_gifts.remove(sale, gift_id, actor=Actor.user(g.u), user_id=g.u.id)
+    except (sale_gifts.GiftError, InventoryError) as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), getattr(e, "status", 400)
+    except OperationalError:
+        return _changing_just_now()
+    if result["changed"]:
+        code = db.session.scalar(select(Sku.code).where(Sku.id == result["skuId"]))
+        if result["picked"]:
+            _packers_note(
+                sale,
+                f"The gift {code} was taken off {sale.buyer_username}'s order after it was "
+                "already being picked. Take it out of the package: it is already back in "
+                "stock, so do not count it in again.",
+            )
+        audit.record(
+            g.u.organization_id,
+            "sale.gift_removed",
+            user=g.u,
+            target_type="sale",
+            target_id=sale.id,
+            details={
+                "buyer": sale.buyer_username,
+                "product": code,
+                "picked": result["picked"],
+            },
+        )
     db.session.commit()
     return jsonify({"sale": _fresh(sale), **result})
 

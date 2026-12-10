@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Enum,
     Float,
@@ -169,6 +170,70 @@ Sale.open_items = relationship(
     SaleItem,
     primaryjoin=lambda: (SaleItem.sale_id == Sale.id) & SaleItem.closed_at.is_(None),
     order_by=lambda: SaleItem.id,
+    viewonly=True,
+)
+
+
+class SaleGift(db.Model):
+    """A gift that goes in the box with a win: a real product taken from stock, free
+    (services/sale_gifts.py). It is never a `SaleItem`: it has no price, so it takes no part
+    of the win's money (`sale_items.split`, revenue, counts). One row per gift unit.
+
+    Stock leaves when the row is made (reserve + commit under ("sale_gift", row id)) and comes
+    back, once, as a restock under the same key when the row is taken off or changed, or when
+    the win is cancelled before picking began, or 30 days after a decline
+    nobody paid. `held_since` is set while the win's card is
+    declined (the gift stays held). `closed_at` is set when the row stops being a gift
+    of the sale, `closed_why` says how ("removed", "changed", "sale closed", or "sale closed
+    after picking": the unit may be in the box, so nothing went back). `request_id` is the
+    form's own id for the attempt: a retried request finds its row instead of making another."""
+
+    __tablename__ = "sale_gifts"
+    __table_args__ = (
+        Index("ix_sale_gifts_sale", "sale_id"),
+        Index("ix_sale_gifts_org", "organization_id"),
+        Index("ix_sale_gifts_sku", "sku_id"),
+        Index("ix_sale_gifts_held", "held_since", postgresql_where=text("held_since IS NOT NULL")),
+        Index(
+            "uq_sale_gifts_request",
+            "organization_id",
+            "request_id",
+            unique=True,
+            postgresql_where=text("request_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id", ondelete="CASCADE"), nullable=False)
+    sku_id: Mapped[int] = mapped_column(ForeignKey("skus.id"), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    # When the win's card was declined and the gift was kept held (Javier's call, 2026-12-07):
+    # set at the decline, cleared when the sale stands again or the gift moves to the sale that
+    # was paid, the clock the 30-day sweep reads. NULL while the win stands.
+    held_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Whether the unit could already be in the box AT THE DECLINE (picking had begun). A held
+    # gift is off the pick list and the slips, so it cannot enter the box afterwards: every
+    # way of letting it go reads this, never the order's status now. NULL while not held.
+    held_in_box: Mapped[bool | None] = mapped_column(Boolean)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    closed_why: Mapped[str | None] = mapped_column(String(40))
+
+    sku: Mapped[Sku] = relationship()
+
+
+# A sale's gifts now (open rows, oldest first). Read-only: rows are made and closed only by
+# services/sale_gifts.py.
+Sale.open_gifts = relationship(
+    SaleGift,
+    primaryjoin=lambda: (SaleGift.sale_id == Sale.id) & SaleGift.closed_at.is_(None),
+    order_by=lambda: SaleGift.id,
     viewonly=True,
 )
 

@@ -349,6 +349,8 @@ export interface Sale {
   flagged: boolean
   /** Free gifts packed with this lot ("Gift 2" on the order slips); set by a person. */
   giftCount: number
+  /** Products taken from stock and given with this win, free (never part of its price). Null where the page did not load them. */
+  giftItems?: SaleGiftItem[] | null
   orderId: number | null
   /** The buyer's order status, on a show's sales list only (decides whether the product can still be changed). */
   orderStatus?: OrderStatus | null
@@ -366,6 +368,13 @@ export interface Sale {
   /** What the winner said around the win; only on a show's sales list. */
   chat?: SaleChatLine[]
   createdAt: string
+}
+/** A product given with a win: one unit, taken from stock. */
+export interface SaleGiftItem {
+  id: number
+  /** Set while the win's card is declined: the gift stays out of stock, held. */
+  heldSince?: string | null
+  sku: { id: number; code: string; name: string; productName: string }
 }
 export interface SaleProduct {
   /** The row to change or take off; null for a sale read as its own one product. */
@@ -542,6 +551,8 @@ export interface PickItem {
   variant: string
   quantity: number
   orders: number
+  /** How many of `quantity` are gifts given with a win. */
+  gifts?: number
 }
 /** A win Whatnot says is paid whose product is still to pick: a row of the pick list to settle. */
 export interface ToPick {
