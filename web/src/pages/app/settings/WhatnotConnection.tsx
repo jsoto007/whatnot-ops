@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '../../../components/Icon'
 import { ApiError, api, apiGet, type WhatnotNotice, type WhatnotStatus } from '../../../lib/api'
 import { fmtWhen } from '../../../lib/format'
-import { whatnotNoticeWords, whatnotProblemLabel, whatnotSyncLabel } from '../../../lib/labels'
+import { otherAccountCount, whatnotNoticeWords, whatnotProblemLabel, whatnotSyncLabel } from '../../../lib/labels'
 
 /** Settings → Whatnot: link the shop to its Whatnot seller account and see that it is working.
  * The access token itself is never typed here or shown: the developer sets it on the server. */
@@ -64,6 +64,11 @@ export function WhatnotConnection({ manage }: { manage: boolean }) {
             )}
             {s.lastCheckedAt && <span className="muted small"> · checked {fmtWhen(s.lastCheckedAt)}</span>}
           </p>
+          {!!s.otherAccountRecordings && (
+            <p className="card small warn-card" role="status" data-testid="whatnot-other-account">
+              {otherAccountCount(s.otherAccountRecordings, s.username)}
+            </p>
+          )}
           <div className="btns">
             <button type="button" className="btn" disabled={act.isPending} onClick={() => act.mutate('check')} data-testid="whatnot-check">
               Check now

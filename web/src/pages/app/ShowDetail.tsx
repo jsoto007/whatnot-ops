@@ -7,7 +7,7 @@ import { MergeShows } from '../../components/MergeShows'
 import { LiveGaps } from '../../components/LiveGaps'
 import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleProduct, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
-import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
+import { SALE_MODE_LABEL, lotLabel, otherAccountWords, saleLabel, saleTypeLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
 import { ProductPicker } from '../../components/ProductPicker'
 import { ChangeProduct } from '../../components/ChangeProduct'
 import { useDebounced } from '../../lib/useDebounced'
@@ -61,7 +61,7 @@ export function ShowDetail() {
     next.set('tab', t)
     setParams(next, { replace: true })
   }
-  const show = useQuery({ queryKey: ['show', id], queryFn: () => apiGet<{ show: Show; stats: ParseStats; clockProblems?: ClockProblem[]; noShelves?: boolean; laptopNeeded?: boolean; liveGaps?: LiveGap[]; split?: ShowSplit | null }>(`/api/shows/${id}`) })
+  const show = useQuery({ queryKey: ['show', id], queryFn: () => apiGet<{ show: Show; stats: ParseStats; clockProblems?: ClockProblem[]; otherAccount?: { username: string | null } | null; noShelves?: boolean; laptopNeeded?: boolean; liveGaps?: LiveGap[]; split?: ShowSplit | null }>(`/api/shows/${id}`) })
   const dash = useQuery({ queryKey: ['show-dashboard', id], queryFn: () => apiGet<{ tiles: ShowTiles; topBuyers: TopBuyer[]; topSkus: TopSku[]; winnersWithoutPurchase: WalkAway[]; whatnot?: WhatnotRecapData | null }>(`/api/dashboard/shows/${id}`) })
   const sales = useQuery({ queryKey: ['sales', id], queryFn: () => apiGet<{ sales: Sale[] }>(`/api/shows/${id}/sales`) })
   useShowPulse(id) // a new win or a changed sale refetches the three reads above, no reload
@@ -175,6 +175,11 @@ export function ShowDetail() {
       )}
 
       <LiveGaps gaps={show.data?.liveGaps ?? []} />
+      {show.data?.otherAccount && (
+        <div className="card small warn-card" role="status" data-testid="other-account">
+          {otherAccountWords(show.data.otherAccount.username)}
+        </div>
+      )}
       {!!show.data?.clockProblems?.length && <ClockWarning problems={show.data.clockProblems} />}
       {show.data?.noShelves && (
         <div className="card small warn-card" role="status" data-testid="no-shelves">
@@ -486,7 +491,7 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
                 </td>
                 <td className="num">{s.quantity}</td>
                 <td className="num">{money((s.priceCents ?? 0) * s.quantity)}</td>
-                <td className="muted">{lotLabel(s.auctionType)}</td>
+                <td className="muted">{saleTypeLabel(s.saleType) || lotLabel(s.auctionType)}</td>
                 <td>
                   {canName(s, canReview) ? (
                     <button type="button" className={`status ${s.status} status-btn`} onClick={() => setPicking(s)} data-testid={`name-product-${s.id}`} title="Choose the product, with what the winner said beside it">

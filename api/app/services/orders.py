@@ -99,6 +99,26 @@ def to_pick_ids(sale_ids) -> set[int]:
 _AUCTION = "auction"
 
 
+def buy_it_now_ids(sales) -> set[int]:
+    """The ids of these sales that Whatnot's own order says were bought with "Buy it now"
+    (its `transaction_type`, by the sale's `external_order_id`): one query for all of them,
+    for the screens' "Buy it now" word. Never stored on the sale."""
+    sales = [s for s in sales if s.external_order_id]
+    if not sales:
+        return set()
+    org_id = sales[0].organization_id
+    bought = set(
+        db.session.scalars(
+            select(WhatnotOrder.whatnot_id).where(
+                WhatnotOrder.organization_id == org_id,
+                WhatnotOrder.whatnot_id.in_({s.external_order_id for s in sales}),
+                WhatnotOrder.transaction_type == "buy_it_now",
+            )
+        )
+    )
+    return {s.id for s in sales if s.external_order_id in bought}
+
+
 def paid_on_retry(sales) -> dict[int, int]:
     """Which of these declined sales were paid on a retry: declined sale id → the standing
     sale of the later, paid Whatnot order for the same win.

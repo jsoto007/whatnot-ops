@@ -9,7 +9,7 @@ import { Icon } from '../../components/Icon'
 import { ProductPicker, type PickerTarget } from '../../components/ProductPicker'
 import { ApiError, api, apiGet, money, type BoardBuyer, type BoardShow, type BoardTab, type BuyerTier, type Giveaway, type Order, type OrderStatus, type PickItem, type Sale, type SaleProduct, type SaleStatus, type ShowBoard, type ToPick } from '../../lib/api'
 import { SHOP_TZ, fmtLongDate, fmtWhen, plural } from '../../lib/format'
-import { BOARD_TAB_LABEL, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, TIER_LABEL, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, unknownWords } from '../../lib/labels'
+import { BOARD_TAB_LABEL, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, TIER_LABEL, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, saleTypeLabel, unknownWords } from '../../lib/labels'
 import { invalidateSales } from '../../lib/invalidate'
 import { NameGiveaway } from './Giveaways'
 
@@ -581,15 +581,16 @@ const ROW_LOTS = 3
 /** "10 × $1 Beauty Pulls" with the lot numbers under it, one line per product. On the row
  *  (`compact`) a long title wraps to two lines at most and only the first products show. */
 function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
-  const groups = new Map<string, { title: string; qty: number; lots: number[]; unknown: boolean; notOurs: boolean; left: boolean }>()
+  const groups = new Map<string, { title: string; qty: number; lots: number[]; unknown: boolean; notOurs: boolean; left: boolean; buyNow: boolean }>()
   for (const s of (o.sales ?? []).filter((s) => STANDING.includes(s.status))) {
     // One line per product: a win with two products ("two for one") counts under both.
     const parts = (s.products ?? []).length > 0 ? s.products!.map((p) => ({ title: `${p.sku.productName}${p.sku.name ? ' ' + p.sku.name : ''}`, qty: p.quantity })) : [{ title: titleOf(s), qty: s.quantity }]
     for (const part of parts) {
-      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false }
+      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false, buyNow: false }
       // Settled with no product only when every win on the line is.
       g.notOurs = g.notOurs && s.notOurs === true
       g.left = g.left || s.leftUnnamed === true
+      g.buyNow = g.buyNow || s.saleType === 'buy_it_now'
       g.qty += part.qty
       if (s.lot != null) g.lots.push(s.lot)
       groups.set(part.title, g)
@@ -607,6 +608,11 @@ function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
           {g.notOurs && (
             <div className="small sub muted" data-testid="not-ours">
               {g.left ? LEFT_UNNAMED_LABEL : NOT_OURS_LABEL}
+            </div>
+          )}
+          {g.buyNow && (
+            <div className="small sub muted" data-testid="buy-now">
+              {saleTypeLabel('buy_it_now')}
             </div>
           )}
           {g.lots.length > 0 && <Lots lots={g.lots} max={compact ? ROW_LOTS : undefined} />}

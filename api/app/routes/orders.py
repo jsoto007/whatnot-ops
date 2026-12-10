@@ -134,6 +134,7 @@ def _listed(rows: list[Order], *, with_sales: bool = True) -> list[dict]:
     settled = orders.settled_unnamed_ids([s for o in rows for s in o.sales])
     # A declined sale whose win was paid on a retry is not shown as declined.
     retried = orders.paid_on_retry([s for o in rows for s in o.sales]) if with_sales else {}
+    buy_now = orders.buy_it_now_ids([s for o in rows for s in o.sales]) if with_sales else set()
     return [
         serializers.order(
             o,
@@ -143,6 +144,7 @@ def _listed(rows: list[Order], *, with_sales: bool = True) -> list[dict]:
             to_pick=to_pick,
             settled=settled,
             retried=retried,
+            buy_now=buy_now,
         )
         for o in rows
     ]
@@ -196,6 +198,7 @@ def _one(o: Order) -> dict:
         to_pick=orders.to_pick_ids(s.id for s in o.sales),
         settled=orders.settled_unnamed_ids(o.sales),
         retried=orders.paid_on_retry(o.sales),
+        buy_now=orders.buy_it_now_ids(o.sales),
     )
 
 
@@ -293,12 +296,18 @@ def buyer_history(username: str):
     to_pick = orders.to_pick_ids(s.id for o in rows for s in o.sales)
     settled = orders.settled_unnamed_ids([s for o in rows for s in o.sales])
     retried = orders.paid_on_retry([s for o in rows for s in o.sales])
+    buy_now = orders.buy_it_now_ids([s for o in rows for s in o.sales])
     return jsonify(
         {
             "buyer": username,
             "orders": [
                 serializers.order(
-                    o, reviews=reviews, to_pick=to_pick, settled=settled, retried=retried
+                    o,
+                    reviews=reviews,
+                    to_pick=to_pick,
+                    settled=settled,
+                    retried=retried,
+                    buy_now=buy_now,
                 )
                 for o in rows
             ],

@@ -671,3 +671,16 @@ test('"Hide cancelled orders" keeps a cancelled buyer whose giveaway still needs
     localStorage.removeItem('wn.ordersHideCancelled')
   }
 })
+
+test('an item bought with Buy it now says so on its row', async () => {
+  const bought = order({
+    id: 90,
+    buyer: 'made_up_buyer',
+    status: 'paid',
+    verified: true,
+    sales: [sale({ buyer: 'made_up_buyer', orderId: 90, sku: RED, item: 'Sticker pack', lot: null, status: 'paid', saleType: 'buy_it_now' })],
+  })
+  mount(undefined, '/app/orders?view=pack', [bought])
+  const row = await screen.findByTestId('order-made_up_buyer')
+  expect(within(row).getByTestId('buy-now')).toHaveTextContent('Buy it now')
+})

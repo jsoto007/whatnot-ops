@@ -123,6 +123,17 @@ const WHATNOT_PROBLEM: Record<string, string> = {
   wrong_account: 'The access token belongs to a different Whatnot account than this shop. The account owner needs to make a new one for the right account in Seller Hub.',
   unreachable: 'Whatnot could not be reached the last time we tried.',
 }
+/** A recording of a show on another Whatnot account than the one Sales Ops reads. */
+export const otherAccountWords = (connected: string | null | undefined): string =>
+  `This recording is of a show on another Whatnot account${connected ? ` than @${connected}` : ''}, the one Sales Ops reads. Its sales and payments cannot come from Whatnot's orders here. Connect the account the shop goes live on.`
+
+export const otherAccountCount = (n: number, connected: string | null | undefined): string =>
+  `${n} recent recording${n === 1 ? ' is' : 's are'} of shows on another Whatnot account than the one Sales Ops reads${connected ? ` (@${connected})` : ''}. Connect the account the shop goes live on.`
+
+/** How a sale was bought, when it was not an auction win. */
+export const SALE_TYPE_LABEL: Record<string, string> = { buy_it_now: 'Buy it now' }
+export const saleTypeLabel = (t: string | null | undefined): string => (t ? SALE_TYPE_LABEL[t] ?? '' : '')
+
 export const whatnotProblemLabel = (p: string): string => WHATNOT_PROBLEM[p] ?? 'Something is wrong with the connection.'
 
 /** "12 minutes", "3 hours": how long something has been so, for a sentence. */

@@ -329,6 +329,8 @@ export interface Sale {
   quantity: number
   priceCents: number | null
   auctionType: string
+  /** 'buy_it_now' when Whatnot's order says it was bought that way, else null. */
+  saleType?: string | null
   status: SaleStatus
   /** Whatnot says it is paid while its product is still to pick (the winner's pick): the sale
    * still waits here, but it is not unpaid. Null where the server did not look. */
@@ -683,6 +685,8 @@ export interface WhatnotStatus {
   ordersMode: 'shadow' | 'auto'
   webhooks: { configured: boolean; url: string | null; lastEventAt: string | null; waiting?: number }
   sync: { resource: string; lastOkAt: string | null; failing: boolean }[]
+  /** Recent recordings of shows another Whatnot account than the connected one went live on. */
+  otherAccountRecordings?: number
 }
 export interface Overview {
   shows: ShowTiles[]

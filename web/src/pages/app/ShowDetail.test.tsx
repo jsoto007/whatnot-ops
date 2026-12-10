@@ -540,3 +540,28 @@ test('no change action without review.act, for a shipped order, a cancelled sale
     expect(screen.queryByTestId(`add-product-${id}`)).toBeNull()
   }
 })
+
+test('a recording of a show on another Whatnot account says so in words', async () => {
+  const show = { id: 3, key: 'k', date: '2026-11-12', startedAt: '2026-11-13T05:29:00Z', updatedAt: '2026-11-13T06:29:00Z', sourceUrl: null, messageCount: 9, title: null, recorded: true }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url === '/api/shows/3') return new Response(JSON.stringify({ show, stats: {}, otherAccount: { username: 'shop_made_up' } }), { status: 200 })
+      if (url.endsWith('/sales')) return new Response(JSON.stringify({ sales: [] }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter initialEntries={['/app/shows/3']}>
+          <Routes>
+            <Route path="/app/shows/:id" element={<ShowDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  )
+  const note = await screen.findByTestId('other-account')
+  expect(note).toHaveTextContent('another Whatnot account than @shop_made_up')
+})

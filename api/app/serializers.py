@@ -249,6 +249,7 @@ def sale(
     to_pick: bool | None = None,
     not_ours: bool | None = None,
     retried_by: int | None = None,
+    buy_now: bool = False,
 ) -> dict:
     """`review` is the open review item waiting on this sale, when the caller looked it up.
     `to_pick`: whether Whatnot says it is paid while its product is still to pick
@@ -293,6 +294,9 @@ def sale(
         "quantity": s.quantity,
         "priceCents": s.price_cents,
         "auctionType": s.auction_type,
+        # How Whatnot's order says it was bought, when it was a "Buy it now" (the caller
+        # looked it up: `orders.buy_it_now_ids`); else None.
+        "saleType": "buy_it_now" if buy_now else None,
         "status": s.status.value,
         # Paid on Whatnot, product to pick: still `detected` here (no stock held until its
         # product is named), but not unpaid.
@@ -396,6 +400,7 @@ def order(
     to_pick: set[int] | None = None,
     settled: set[int] | None = None,
     retried: dict[int, int] | None = None,
+    buy_now: set[int] | None = None,
 ) -> dict:
     """`with_gifts` adds the buyer's gift lines for the show (one query; detail view only).
     `reviews` maps sale id → the open review item waiting on it (routes/orders looks them up).
@@ -437,6 +442,7 @@ def order(
                 to_pick=(s.id in to_pick) if to_pick is not None else None,
                 not_ours=(s.id in settled) if settled is not None else None,
                 retried_by=(retried or {}).get(s.id),
+                buy_now=s.id in (buy_now or ()),
             )
             for s in o.sales
         ]
