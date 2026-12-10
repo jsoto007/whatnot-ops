@@ -107,6 +107,18 @@ function mount(permissions: string[], d: Doc = doc, path = '/app/orders/slips/3'
   return fetch
 }
 
+test('a refunded win is marked Refunded on the slip, which prints', async () => {
+  const refunded: Doc = {
+    ...doc,
+    slips: [{ ...doc.slips[1]!, refunded: true, rows: [row({ saleId: 3, refunded: true })] }, doc.slips[0]!],
+  }
+  mount(['orders.view'], refunded)
+  const badge = await screen.findByTestId('slip-refunded')
+  expect(badge).toHaveTextContent('Refunded')
+  expect(badge.className).not.toContain('no-print')
+  expect(screen.getAllByTestId('slip-refunded')).toHaveLength(1)
+})
+
 test('the cover and each buyer slip read like the shop sheet', async () => {
   mount(['orders.view'])
   const cover = await screen.findByTestId('slips-cover')

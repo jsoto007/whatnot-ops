@@ -424,3 +424,48 @@ def test_two_people_pressing_together_do_not_print_the_same_labels(
             other.commit()
     # Theirs has finished: this press goes through.
     assert counts(press(client, shop, h)) == (1, 0, 0)
+
+
+# ---------- one label per package (Javier's call, 2026-12-07) ----------
+
+
+def two_packages(app, shop, name, *, status="label_generated"):
+    """A buyer Whatnot split into two packages; returns them in shipment-id order."""
+    first = parcel(shop, name, [order(shop, name, "Red bundle")], status=status, tracking="94")
+    blue = order(shop, name, "Blue bundle", 900)
+    second = parcel(shop, name, [blue], status=status, tracking="95")
+    return first, second
+
+
+def test_a_buyer_in_two_packages_prints_one_label_each_in_shipment_order(
+    app, client, shop, sign_in, labels
+):
+    a1, a2 = two_packages(app, shop, "buyer_a")
+    c = parcel(shop, "buyer_c", [order(shop, "buyer_c", "Red bundle")], status="label_generated")
+    read(app, shop)
+    read_shipments(app, shop)
+    assert view(app, shop)["labelsToPrint"] == 3
+    h = sign_in(shop["org"], role="fulfillment")
+    r = press(client, shop, h)
+    assert counts(r) == (3, 0, 0) and pages(r) == 3
+    # buyer_a has the most items (2): both its packages first, by shipment id; then buyer_c.
+    # (the row id is what orders them: assigned in the order Whatnot's packages were read)
+    mine = sorted((a1, a2), key=lambda x: row_of(app, x["id"]))
+    assert labels["fetched"] == [f"https://labels.example/{x['id']}-bundle.pdf" for x in (*mine, c)]
+    assert printed(app, shop) == {"buyer_a": True, "buyer_c": True}
+    labels["fetched"].clear()
+    assert press(client, shop, h).status_code == 409 and labels["fetched"] == []
+
+
+def test_only_the_unprinted_package_of_a_buyer_prints(app, client, shop, sign_in, labels):
+    a1, a2 = two_packages(app, shop, "buyer_a")
+    read(app, shop)
+    read_shipments(app, shop)
+    a1, a2 = sorted((a1, a2), key=lambda x: row_of(app, x["id"]))
+    h = sign_in(shop["org"], role="fulfillment")
+    r = client.get(f"/api/shipping/shipments/{row_of(app, a1['id'])}/label.pdf", headers=h)
+    assert r.status_code == 200
+    labels["fetched"].clear()
+    r = press(client, shop, h)
+    assert counts(r) == (1, 0, 0)
+    assert labels["fetched"] == [f"https://labels.example/{a2['id']}-bundle.pdf"]

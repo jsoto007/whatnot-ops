@@ -44,6 +44,10 @@ export const SALE_STATUS_LABEL: Record<SaleStatus, string> = {
   payment_failed: 'payment declined',
   fulfilled: 'shipped',
 }
+/** Whatnot refunded a win and nobody has answered it in Review yet: the mark on rows and slips. */
+export const REFUNDED_LABEL = 'Refunded'
+/** Said beside the mark, wherever there is room: why the box is held. */
+export const REFUNDED_NOTE = 'Whatnot refunded this: do not pack it until someone checks in Review'
 export const saleStatusLabel = (s: string): string => SALE_STATUS_LABEL[s as SaleStatus] ?? 'other'
 /** A win paid on Whatnot on a listing the shop marked "Not one of ours", its question ignored. */
 export const NOT_OURS_LABEL = 'Paid on Whatnot · not one of our products'
@@ -219,7 +223,7 @@ const WHATNOT_APPLIED: Record<string, string> = {
 }
 export const whatnotAppliedLabel = (a: string): string => WHATNOT_APPLIED[a] ?? 'left alone'
 
-/** Where a buyer's shipping stands for a show. One package and one label per buyer is the rule. */
+/** Where a buyer's shipping stands for a show. One label per Whatnot package is the rule. */
 const SHIPPING_STATE: Record<string, string> = {
   none: 'Not in a package on Whatnot yet',
   // The show was read in full and Whatnot still has no parcel for a paid item: made in Seller Hub, never by the app.
@@ -228,8 +232,7 @@ const SHIPPING_STATE: Record<string, string> = {
   shared: 'Bundle still filling: this buyer is in another show that is live now',
   reading: "Waiting for the show's final list from Whatnot",
   ready: 'Ready for its label',
-  second: 'A later win needs its own label',
-  split: 'Two open packages: combine them in Seller Hub first',
+  second: 'More than one package: each has its own label',
   hold: 'On hold',
   pickup: 'Pickup: no label needed',
   other: 'Check this package in Seller Hub',

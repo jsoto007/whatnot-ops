@@ -482,6 +482,8 @@ export interface SlipRow {
   inApp: boolean
   /** False for an app sale Whatnot's Shipments read does not list. */
   onWhatnot: boolean
+  /** Whatnot refunded this win and nobody has answered it in Review: do not pack it. */
+  refunded?: boolean
   /**
    * For a "No Pick" row: what the winner (or the host, about them) said in chat after the win,
    * oldest first. With `saidMore` > 0 it is the first line, then the last ones: that many were
@@ -495,6 +497,8 @@ export interface BuyerSlip {
   orderId: number | null
   orderStatus: OrderStatus | null
   needsReview: boolean
+  /** Whatnot refunded something of this buyer's and nobody has answered it in Review. */
+  refunded?: boolean
   items: number
   gifts: number
   rows: SlipRow[]
@@ -744,9 +748,9 @@ export interface WhatnotCompare {
   applied?: Record<string, number>
 }
 
-// ---------- Shipping: one package and one label per buyer (GET /api/shipping/shows/:id) ----------
+// ---------- Shipping: one label per Whatnot package (GET /api/shipping/shows/:id) ----------
 /** Where a buyer's shipping stands; the page turns the code into words (labels.ts). */
-export type ShippingState = 'none' | 'no_parcel' | 'wait' | 'shared' | 'reading' | 'ready' | 'second' | 'split' | 'hold' | 'pickup' | 'labelled' | 'shipped' | 'failed' | 'other'
+export type ShippingState = 'none' | 'no_parcel' | 'wait' | 'shared' | 'reading' | 'ready' | 'second' | 'hold' | 'pickup' | 'labelled' | 'shipped' | 'failed' | 'other'
 export interface ShippingPackage {
   id: number
   status: string

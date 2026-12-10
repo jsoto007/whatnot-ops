@@ -202,7 +202,7 @@ Whatnot's account id).
 Once the owner connects the shop (Settings → Whatnot), the app reads Whatnot's shows, orders
 and parcels itself: a show's **Payments** tab compares Whatnot's orders with the sales and
 applies them, the order slips need no "Send shipments" step, and **Shipping** (Orders → a
-show → Shipping) makes and prints one label per buyer and follows each parcel to the door.
+show → Shipping) makes and prints one label per package and follows each parcel to the door.
 Setup, the workflow and what is not yet verified against the live API: `docs/WHATNOT_API.md`.
 
 ```bash

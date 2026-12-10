@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
 import { api, apiGet, money, type BuyerSlip, type OrderSlips as Doc, type SlipRow } from '../../lib/api'
 import { fmtLongDate, fmtWhen, sheetDate } from '../../lib/format'
-import { boxWords, orderStatusLabel } from '../../lib/labels'
+import { REFUNDED_LABEL, boxWords, orderStatusLabel } from '../../lib/labels'
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 const slipTitle = (b: Pick<BuyerSlip, 'username' | 'items' | 'gifts'>) =>
@@ -330,6 +330,11 @@ function Row({ r, date, buyer, canEdit }: { r: SlipRow; date: string; buyer: str
         {r.whatnotOrder && !r.continued && <div className="no-print muted small">Order #{r.whatnotOrder}</div>}
         {!r.inApp && <span className="badge warn no-print">not in app</span>}
         {!r.onWhatnot && <span className="badge danger no-print">not on Whatnot</span>}
+        {r.refunded && (
+          <span className="badge danger" data-testid="slip-refunded">
+            {REFUNDED_LABEL}
+          </span>
+        )}
       </td>
       <td>{buyer}</td>
       <td className={r.matched || r.kind === 'gift' ? undefined : 'unpicked'}>

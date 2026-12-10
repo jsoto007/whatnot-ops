@@ -393,6 +393,9 @@ def _apply_classify_sale(item: ReviewItem, *, quiet: bool = True) -> Sale | None
 
 def apply_proposal(item: ReviewItem, *, actor: Actor, user=None) -> ReviewItem:
     """Carry out what the proposal says, through the same functions a person uses."""
+    if item.reason == "order_refunded":
+        # A refund is answered by a person in Review, never applied from a proposal.
+        raise pipeline.ReviewError(pipeline.REFUND_ANSWERS, 403)
     p = item.proposal or {}
     action = p.get("action")
     if action == "assign_sku":

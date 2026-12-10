@@ -88,7 +88,7 @@ test('one row per buyer, each state in words, and no code on the page', async ()
   open(
     doc([
       buyer('lani808', 'ready', [pack({ askable: true })]),
-      buyer('split_sam', 'split', [pack({ id: 12, items: 1 }), pack({ id: 13, items: 1 })]),
+      buyer('split_sam', 'second', [pack({ id: 12, items: 1, askable: true }), pack({ id: 13, items: 1, askable: true })]),
       buyer('held_hana', 'hold', [pack({ id: 14, holds: ['order_pending_cancellation'] })]),
       buyer('done_dee', 'shipped', [pack({ id: 15, status: 'in_transit', tracking: '9400AAA', carrier: 'USPS', labelReady: true })], { orderStatus: 'shipped' }),
       buyer('later_lee', 'none', [], { unplaced: 1, orderId: null, orderStatus: null }),
@@ -96,17 +96,17 @@ test('one row per buyer, each state in words, and no code on the page', async ()
     ALL,
   )
   const table = await screen.findByTestId('shipping-buyers')
-  expect(screen.getByTestId('shipping-state').textContent).toBe('Friday night · 5 buyers · 1 ready for a label · 1 with the carrier · 1 to combine · 1 on hold · 1 not packaged yet')
+  expect(screen.getByTestId('shipping-state').textContent).toBe('Friday night · 5 buyers · 2 ready for a label · 1 with the carrier · 1 on hold · 1 not packaged yet')
   expect(within(screen.getByTestId('ship-lani808')).getByTestId('ship-state').textContent).toBe('Ready for its label')
   const split = screen.getByTestId('ship-split_sam')
-  expect(split.textContent).toContain('Two open packages: combine them in Seller Hub first')
+  expect(split.textContent).toContain('More than one package: each has its own label')
   expect(within(split).getAllByTestId('ship-package')).toHaveLength(2)
   expect(screen.getByTestId('ship-held_hana').textContent).toContain('Do not pack: a cancellation is pending')
   expect(screen.getByTestId('ship-done_dee').textContent).toContain('In transit · USPS 9400AAA')
   expect(screen.getByTestId('ship-later_lee').textContent).toContain('Not in a package on Whatnot yet')
   for (const code of ['order_pending_cancellation', 'in_transit', 'label_generated', 'created']) expect(table.textContent).not.toContain(code)
-  // Only the one ready buyer gets a label; never the split one.
-  expect(screen.getByTestId('shipping-make-labels').textContent).toBe('Make 1 label')
+  // One label per package: the buyer in two packages gets two.
+  expect(screen.getByTestId('shipping-make-labels').textContent).toBe('Make 3 labels')
 })
 
 test('making labels asks first, says what it closes, and posts the confirmation', async () => {

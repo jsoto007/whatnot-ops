@@ -114,7 +114,7 @@ const products: Product[] = [
 
 /** The server's tab rule (`order_board.tab_of`) for these fixtures: anything open, cancelled or
  *  with a question that holds the box waits in Need review. */
-const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice', 'possible_duplicate', 'no_payment_record']
+const HOLDS = ['unmatched_item', 'payment_declined', 'decline_seen', 'lot_won_twice', 'possible_duplicate', 'no_payment_record', 'order_refunded']
 const tabOf = (o: Order): BoardTab =>
   o.status === 'shipped' ? 'shipped' : o.status === 'open' || o.status === 'cancelled' || (o.sales ?? []).some((s) => s.review && HOLDS.includes(s.review.reason)) ? 'review' : 'pack'
 const buyerOf = (o: Order, over: Partial<BoardBuyer> = {}): BoardBuyer => ({
@@ -683,4 +683,17 @@ test('an item bought with Buy it now says so on its row', async () => {
   mount(undefined, '/app/orders?view=pack', [bought])
   const row = await screen.findByTestId('order-made_up_buyer')
   expect(within(row).getByTestId('buy-now')).toHaveTextContent('Buy it now')
+})
+
+test('a win Whatnot refunded wears a Refunded badge on its row and says the box is held', async () => {
+  const refunded = sale({ buyer: 'made_up_refund', orderId: 60, sku: RED, item: '$1 BEAUTY PULLS #540', lot: 540, status: 'paid', review: { id: 40, reason: 'order_refunded' } })
+  const fine = sale({ buyer: 'made_up_fine', orderId: 61, sku: RED, item: '$1 BEAUTY PULLS #541', lot: 541, status: 'paid' })
+  mount(undefined, '/app/orders?view=review', [
+    order({ id: 60, buyer: 'made_up_refund', status: 'paid', verified: true, sales: [refunded] }),
+    order({ id: 61, buyer: 'made_up_fine', status: 'paid', verified: true, sales: [fine] }),
+  ])
+  const row = await screen.findByTestId('order-made_up_refund')
+  expect(within(row).getByTestId('refunded-made_up_refund')).toHaveTextContent('Refunded')
+  expect(within(row).getByTestId('refunded-note-made_up_refund')).toHaveTextContent('do not pack it until someone checks in Review')
+  expect(row).not.toHaveTextContent('order_refunded')
 })

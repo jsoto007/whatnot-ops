@@ -41,6 +41,8 @@ const REASON_LABEL: Record<string, string> = {
   orders_left_out: 'Whatnot orders left out',
   recording_two_shows: 'One recording, two shows',
   won_after_shipping: 'Won after the order shipped',
+  order_refunded: 'Refunded on Whatnot: check before packing',
+  refunded_after_shipping: 'Refunded after the order shipped',
 }
 const ACTION_LABEL: Record<string, string> = {
   assign_sku: 'Assign the suggested SKU',
@@ -351,6 +353,20 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
             </button>
           </>
         )}
+        {/* Whatnot refunded the win: cancel it (stock goes back), or pack it anyway when the refund
+            was only for shipping or a discount. No "Ignore": either answer says why the box moves. */}
+        {item.reason === 'order_refunded' && (
+          <>
+            {!!item.sale && ['detected', 'reserved', 'paid'].includes(item.sale.status) && (
+              <button className="btn primary" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'set_status', status: 'cancelled' })} data-testid="cancel-refunded">
+                Cancel this win
+              </button>
+            )}
+            <button className="btn" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'pack_anyway' })} data-testid="pack-anyway">
+              Pack it anyway
+            </button>
+          </>
+        )}
         {!!item.proposal?.action && item.proposal.action !== 'none' && item.proposal.action !== 'dismiss' && (
           <button className="btn primary" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'apply_proposal' })} data-testid="apply-proposal">
             {pick ? "Use the winner's pick" : 'Apply suggestion'}
@@ -358,7 +374,7 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
         )}
         {/* A win paid on Whatnot with its product to pick is named here or nowhere: no "Ignore"
             (it left the order open for good). Every other item keeps it. */}
-        {!mustName && (
+        {!mustName && item.reason !== 'order_refunded' && (
           <button className="btn" disabled={resolve.isPending} onClick={() => resolve.mutate({ action: 'dismiss' })}>
             {item.reason === 'payment_declined' ? 'Keep declined' : item.reason === 'decline_seen' || item.reason === 'lot_won_twice' ? 'Leave it to Whatnot' : item.reason === 'order_declined' || item.reason === 'orders_left_out' || item.reason === 'recording_two_shows' ? 'Got it' : 'Ignore'}
           </button>

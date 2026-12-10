@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import aliased
 
 from ..db import db
@@ -23,6 +23,7 @@ from ..models import (
     WhatnotVariant,
 )
 from ..models.orders import FULFILLMENT
+from . import refunds
 
 STANDING = (SaleStatus.detected, SaleStatus.reserved, SaleStatus.paid, SaleStatus.fulfilled)
 # The order states Whatnot holds as paid (services/whatnot/orders.PAYMENT).
@@ -380,6 +381,8 @@ REVIEW_RANK = {
     "payment_declined": 2,
     "decline_seen": 3,  # the stream showed the card declined; Whatnot's order has not said yet
     "lot_won_twice": 4,  # the stream showed the lot won by two buyers
+    # Whatnot refunded the win: said first on the row, where the "Refunded" badge reads it.
+    "order_refunded": -1,
 }
 
 
@@ -594,6 +597,14 @@ _DOUBT = {
 }
 
 
+# Whatnot refunded a win of this order (`refunds`): nothing of the order goes in a box, or a
+# package, until a person has answered it in Review.
+REFUNDED_WORDS = (
+    "Whatnot refunded an item in this order. Do not pack or ship it until someone settles "
+    "it in Review: cancel the win, or pack it anyway."
+)
+
+
 def in_doubt(order: Order) -> str | None:
     """Why nothing of this order goes in a box yet, or None. One of its standing sales has
     an open question only Whatnot's order (or a person) can answer: the stream showed its
@@ -704,6 +715,8 @@ def advance(
         raise OrderError("every item must be paid before fulfilment (see Review)")
     if new_status in _FORWARD.get(order.status, ()) and (why := in_doubt(order)) is not None:
         raise OrderError(_DOUBT[why])
+    if new_status in _FORWARD.get(order.status, ()) and refunds.held(order):
+        raise OrderError(REFUNDED_WORDS)
     now = datetime.now(UTC)
     order.status = new_status
     if new_status is OrderStatus.picking:
@@ -769,6 +782,12 @@ def pick_list(show: Show) -> list[dict]:
             Order.status.in_(
                 (OrderStatus.open, OrderStatus.paid, OrderStatus.picking, OrderStatus.packed)
             ),
+            # A win Whatnot refunded is not pulled until a person has answered it.
+            ~exists().where(
+                ReviewItem.sale_id == Sale.id,
+                ReviewItem.status == ReviewStatus.open,
+                ReviewItem.reason == refunds.REASON,
+            ),
         )
         .group_by(Sku.id)
         .order_by(Sku.code)
@@ -793,6 +812,8 @@ def to_pick(show: Show) -> list[dict]:
     from . import rules
 
     sales = to_pick_sales(Sale.show_id == show.id)
+    refunded = refunds.held_sale_ids(s.id for s in sales)
+    sales = [s for s in sales if s.id not in refunded]
     asked: dict[int, tuple[int, dict | None]] = {}
     if sales:
         for sale_id, review_id, proposal in db.session.execute(

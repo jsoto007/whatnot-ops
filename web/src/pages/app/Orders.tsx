@@ -9,7 +9,7 @@ import { Icon } from '../../components/Icon'
 import { ProductPicker, type PickerTarget } from '../../components/ProductPicker'
 import { ApiError, api, apiGet, money, type BoardBuyer, type BoardShow, type BoardTab, type BuyerTier, type Giveaway, type Order, type OrderStatus, type PickItem, type Sale, type SaleProduct, type SaleStatus, type ShowBoard, type ToPick } from '../../lib/api'
 import { SHOP_TZ, fmtLongDate, fmtWhen, plural } from '../../lib/format'
-import { BOARD_TAB_LABEL, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, TIER_LABEL, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, saleTypeLabel, unknownWords } from '../../lib/labels'
+import { BOARD_TAB_LABEL, LEFT_UNNAMED_LABEL, NOT_OURS_LABEL, ORDER_NEXT_STEP, ORDER_STEP_BACK, PAID_ON_RETRY_LABEL, REFUNDED_LABEL, REFUNDED_NOTE, TIER_LABEL, lotLabel, lotText, orderStatusLabel, packageStatusLabel, parcelStateLabel, pickStateWords, saleLabel, saleStatusLabel, saleTypeLabel, unknownWords } from '../../lib/labels'
 import { invalidateSales } from '../../lib/invalidate'
 import { NameGiveaway } from './Giveaways'
 
@@ -668,6 +668,11 @@ function Status({ o }: { o: Order }) {
           </span>
         )}
         {o.status === 'open' && <span className="small unknown">{unk.length ? unknownWords(unk) : 'older sale, waiting for the payment file'}</span>}
+        {(o.sales ?? []).some((s) => s.review?.reason === 'order_refunded') && (
+          <span className="badge danger refunded-badge" data-testid={`refunded-${o.buyer}`}>
+            {REFUNDED_LABEL}
+          </span>
+        )}
         {dec.length > 0 && (
           <span className="status payment_failed" data-testid={`declined-${o.buyer}`}>
             {saleStatusLabel('payment_failed')}
@@ -682,6 +687,11 @@ function Status({ o }: { o: Order }) {
           o.tracking && <span className="muted small">{o.tracking}</span>
         )}
       </div>
+      {(o.sales ?? []).some((s) => s.review?.reason === 'order_refunded') && (
+        <div className="small sub" data-testid={`refunded-note-${o.buyer}`}>
+          {REFUNDED_NOTE}
+        </div>
+      )}
       {(o.sales ?? []).some((s) => s.review?.reason === 'lot_won_twice') && (
         <div className="small sub unknown" data-testid={`lot-won-twice-${o.buyer}`}>
           a lot here has two winners, see Review

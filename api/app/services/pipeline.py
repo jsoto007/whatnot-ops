@@ -27,7 +27,7 @@ from ..models import (
     Show,
     Sku,
 )
-from . import catalog, inventory, rules
+from . import catalog, inventory, refunds, rules
 from .inventory import Actor
 from .jobs import enqueue, handler, inline
 
@@ -1160,6 +1160,10 @@ def set_sale_status(
                 # Declined, then cancelled: the unit may still be in a box, and the note (and
                 # the reprinted slip's marker) stands until a person has dealt with it.
                 continue
+            if item.reason == refunds.REASON and new_status is SaleStatus.payment_failed:
+                # A declined win can be paid again, and Whatnot's refund still stands then:
+                # only a person's "pack anyway" or "cancel it" (or the sale's cancel) closes it.
+                continue
             item.status = ReviewStatus.dismissed
             item.resolution = {"by": "sale closed"}
         elif new_status is SaleStatus.paid and item.reason in (
@@ -2071,6 +2075,20 @@ def refuse_ignoring(item: ReviewItem) -> None:
     _refuse_leaving_unnamed(item.sale)
 
 
+REFUND_ANSWERS = "A refund Whatnot made is answered by a person: cancel the win, or pack it anyway."
+
+
+def refuse_refund_answer(item: ReviewItem, action: str, body: dict, actor) -> None:
+    """Only two answers close an `order_refunded` question, and only a person gives them:
+    "Cancel this win" (set_status cancelled) or "Pack it anyway" (pack_anyway). Not "Ignore"
+    (it would release the box without anyone saying why), not a product, not the AI."""
+    if actor.type != "user":
+        raise ReviewError(REFUND_ANSWERS, 403)
+    if action == "pack_anyway" or (action == "set_status" and body.get("status") == "cancelled"):
+        return
+    raise ReviewError(REFUND_ANSWERS, 409)
+
+
 def refuse_cancelling(sale: Sale | None) -> None:
     """Raise when a person's "set status: cancelled" in Review, or an AI's cancel suggestion
     applied by a person or by the AI (`supervisor.apply_proposal`), would cancel a win Whatnot
@@ -2254,7 +2272,14 @@ def resolve(item: ReviewItem, action: str, body: dict, *, user, actor=None) -> R
     if item.sale is not None:
         db.session.refresh(item.sale, with_for_update=True)
     actor = actor or Actor.user(user)
-    if action == "dismiss":
+    if item.reason == refunds.REASON:
+        refuse_refund_answer(item, action, body, actor)
+    if action == "pack_anyway":
+        # The refund was only for shipping or a discount: the box may go. A person's word,
+        # kept on the item (and audited by the route); nothing else changes.
+        item.status = ReviewStatus.resolved
+        item.resolution = {"action": "pack_anyway"}
+    elif action == "dismiss":
         refuse_ignoring(item)
         item.status = ReviewStatus.dismissed
         item.resolution = {"action": "dismiss"}

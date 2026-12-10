@@ -305,3 +305,28 @@ def test_a_win_that_left_is_not_named_after_whatnot_cancels_its_order_either(app
             )
         db.session.rollback()
     assert level(app, shop["red"]) == before
+
+
+def test_an_order_ships_only_when_every_package_of_the_buyer_is_with_the_carrier(app, shop):
+    """One label per package (2026-12-07): a buyer Whatnot split in two ships when both are."""
+    shop["say"](app, [win("mika.r", "Red bundle"), win("mika.r", "Blue bundle", "9.00")])
+    run(app, shop["show"])
+    a, b = order(shop, "mika.r", "Red bundle"), order(shop, "mika.r", "Blue bundle", 900)
+    p1 = parcel(shop, "mika.r", [a], status="in_transit", tracking="94001")
+    p2 = parcel(shop, "mika.r", [b], status="label_generated", tracking="94002")
+    read(app, shop)
+    apply(app, shop)
+    read_shipments(app, shop)
+    v = view(app, shop)
+    assert v["buyers"][0]["state"] == "labelled" and v["toMarkShipped"] == 0
+    assert _mark(app, shop) == 0
+    shop["fake"].set_shipment(p2["id"], status="in_transit")
+    read_shipments(app, shop)
+    assert p1["id"] != p2["id"]
+    v = view(app, shop)
+    assert v["buyers"][0]["state"] == "shipped" and v["toMarkShipped"] == 1
+    assert _mark(app, shop) == 1
+    with app.app_context():
+        o = db.session.scalar(select(Order))
+        where = shipping.parcels_of(shop["org"], [o])[o.id]
+        assert where["state"] == "moving" and len(where["parcels"]) == 2

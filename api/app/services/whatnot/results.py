@@ -25,13 +25,13 @@ import re
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import BigInteger, case, cast, func, or_, select, union_all, update
+from sqlalchemy import BigInteger, case, cast, func, literal_column, or_, select, union_all, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
 from ...db import db
 from ...models import WhatnotLedgerEntry, WhatnotReport, WhatnotShow
-from .. import jobs
+from .. import jobs, refunds
 from .. import text as text_safe
 from . import connection, shipping, showend, sync
 from .client import (
@@ -190,6 +190,13 @@ REPORT = "seller_financial_report"
 FIRST_SPAN = timedelta(days=35)  # the first read
 OVERLAP = timedelta(days=3)  # each later read starts a little before the last line we hold
 LEDGER_EVERY = timedelta(days=1)
+# While a show of the last `sync.PARCELS_AFTER` days still has a box nobody has shipped, a
+# refund (it reaches the app only through this ledger) can still be caught before the box
+# goes: the ledger is read this often then (`refunds.watching`), never while a show is on
+# air. One read is one report request plus a poll every `LEDGER_EVERY_S` until Whatnot has
+# built the file (a few requests, at most `LEDGER_TRIES`), so 12 a day is far under the
+# 8 requests a second the live show's orders need.
+LEDGER_SOON = timedelta(hours=2)
 LEDGER_TRIES = 30  # every two minutes for an hour while Whatnot builds the file
 LEDGER_EVERY_S = 120
 OPEN_RUNS = ("pending", "in_progress")
@@ -342,18 +349,31 @@ def store(org_id: int, rows, report_id: int | None = None) -> dict:
     out = {"stored": 0, "new": 0, "skipped": 0, "repeated": 0}
     seen: set[str] = set()
     batch: list[dict] = []
+    # Refund lines this call INSERTED (the upsert says which: `xmax` is 0 only on a fresh
+    # row), as (transaction id, Whatnot order id, signed cents). Re-reading a line already
+    # held updates it and is never in here, so a refund opens its question once.
+    refunded: list[tuple[str, str | None, int]] = []
 
     def flush() -> None:
         if not batch:
             return
         stmt = insert(WhatnotLedgerEntry).values(batch)
         keep = ("organization_id", "ledger_transaction_id", "imported_at")
-        db.session.execute(
+        got = db.session.execute(
             stmt.on_conflict_do_update(
                 constraint="uq_whatnot_ledger_org_txn",
                 set_={k: stmt.excluded[k] for k in batch[0] if k not in keep},
+            ).returning(
+                WhatnotLedgerEntry.ledger_transaction_id,
+                WhatnotLedgerEntry.transaction_type,
+                WhatnotLedgerEntry.whatnot_order_id,
+                WhatnotLedgerEntry.amount_cents,
+                literal_column("(xmax = 0)").label("inserted"),
             )
         )
+        for txn, kind, order_id, amount, inserted in got:
+            if inserted and kind == refunds.REFUND:
+                refunded.append((txn, order_id, amount))
         batch.clear()
 
     for row in rows:
@@ -370,6 +390,7 @@ def store(org_id: int, rows, report_id: int | None = None) -> dict:
             flush()
     flush()
     out["new"] = _lines_held(org_id) - before
+    out["refunds"] = refunds.open_for(org_id, refunded)
     return out
 
 
@@ -497,6 +518,12 @@ def check(org_id: int, client: WhatnotClient) -> dict:
             run.status = "unreadable"
             continue
         out["new"] += got["new"]
+        if got["refunds"]["held"] or got["refunds"]["late"]:
+            # Said only when there is something: refunds that now hold a box, and ones that
+            # came after the order shipped (`refunds`).
+            seen = out.setdefault("refunds", {"held": 0, "late": 0})
+            seen["held"] += got["refunds"]["held"]
+            seen["late"] += got["refunds"]["late"]
         run.status, run.imported_at = "imported", datetime.now(UTC)
         run.rows, run.skipped, run.repeated = got["stored"], got["skipped"], got["repeated"]
         out["imported"] += 1
@@ -535,10 +562,18 @@ def ledger_job(payload: dict) -> None:
 
 
 def ledger_due(org_id: int) -> bool:
-    """The timer: a report is still being built, or a day has passed since the last ask."""
+    """The timer: a report is still being built, a day has passed since the last ask, or two
+    hours have while a recent show still has boxes to ship and none is on air."""
     if open_runs(org_id):
         return True
-    return sync._due(org_id, "ledger", LEDGER_EVERY)
+    if sync._due(org_id, "ledger", LEDGER_EVERY):
+        return True
+    # The cheap check first; only then the questions (a statement or two) and the air check.
+    return (
+        sync._due(org_id, "ledger", LEDGER_SOON)
+        and refunds.watching(org_id)
+        and not sync.on_air_now(org_id)
+    )
 
 
 # ---------- the numbers, as the pages show them ----------

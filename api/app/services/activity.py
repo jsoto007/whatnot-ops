@@ -384,6 +384,8 @@ def _report(d: dict, _target: str) -> str:
 
 
 def _review_resolved(d: dict, _target: str) -> str:
+    if d.get("action") == "pack_anyway":
+        return "Packed a win anyway after Whatnot refunded it"
     return "Dismissed a review item" if d.get("action") == "dismiss" else ""
 
 

@@ -33,7 +33,7 @@ with Auction Date, Auction Number, Username, Product Checklist, Gift and Notes (
 import re
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from ..db import db
@@ -54,7 +54,7 @@ from ..models import (
     WhatnotShipment,
     WhatnotShow,
 )
-from . import giveaways, order_board, rules, sale_chat, sale_items, shipments
+from . import giveaways, order_board, refunds, rules, sale_chat, sale_items, shipments
 from .orders import STANDING, settled_unnamed_ids
 from .whatnot import connection, watch
 from .whatnot.shipping import _ships
@@ -243,6 +243,7 @@ def _ready(b: dict) -> bool:
         b["orderStatus"] == OrderStatus.paid.value
         and not b["needsReview"]
         and not b.get("cardInDoubt")
+        and not b.get("refunded")
         and all(r["onWhatnot"] for r in b["rows"] if r["kind"] == "sale")
     )
 
@@ -253,6 +254,7 @@ def _packable(b: dict) -> bool:
     return (
         not b["needsReview"]
         and not b.get("cardInDoubt")
+        and not b.get("refunded")
         and all(r["onWhatnot"] for r in b["rows"] if r["kind"] == "sale")
     )
 
@@ -520,21 +522,31 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
     seen = whatnot["buyers"] if whatnot else {}
     from .pipeline import DECLINE_SEEN, LOT_WON_TWICE
 
-    in_doubt = set(
-        db.session.scalars(
-            select(Sale.order_id)
-            .join(ReviewItem, ReviewItem.sale_id == Sale.id)
-            .where(
-                Sale.show_id == show.id,
-                Sale.status.in_(STANDING),
-                ReviewItem.status == ReviewStatus.open,
-                ReviewItem.reason.in_((DECLINE_SEEN, LOT_WON_TWICE)),
-            )
+    in_doubt: set[int] = set()
+    refunded_orders: set[int] = set()  # Whatnot refunded a win of these orders (`refunds`)
+    refunded_sales: set[int] = set()
+    for order_id, sale_id, reason in db.session.execute(
+        select(Sale.order_id, Sale.id, ReviewItem.reason)
+        .join(ReviewItem, ReviewItem.sale_id == Sale.id)
+        .where(
+            Sale.show_id == show.id,
+            Sale.status.in_(STANDING),
+            ReviewItem.status == ReviewStatus.open,
+            ReviewItem.reason.in_((DECLINE_SEEN, LOT_WON_TWICE, refunds.REASON)),
+            or_(ReviewItem.reason != refunds.REASON, Sale.status.in_(refunds.HOLDING)),
         )
-    )
+    ):
+        if reason == refunds.REASON:
+            refunded_sales.add(sale_id)
+            refunded_orders.add(order_id)
+        else:
+            in_doubt.add(order_id)
     slips = []
     for key, b in by_buyer.items():
         b["cardInDoubt"] = b["orderId"] in in_doubt
+        b["refunded"] = b["orderId"] in refunded_orders
+        for r in b["rows"]:
+            r["refunded"] = r.get("saleId") in refunded_sales
         # A row that says "take it out" is no item to pack.
         b["items"] = sum(1 for r in b["rows"] if not r.get("closed"))
         b["gifts"] = sum(r["giftCount"] for r in b["rows"])

@@ -15,7 +15,8 @@ AUTO_APPLY: dict[str, float] = {
     "assign_sku": 0.95,  # unmatched sale → SKU + reserve
     "classify_sale": 0.95,  # a low-confidence line confirmed as a sale → create the sale
 }
-NEVER_AUTO = frozenset({"mark_paid", "merge_duplicate", "adjust_stock"})
+# "pack_anyway" answers a refund Whatnot made: a person's word only.
+NEVER_AUTO = frozenset({"mark_paid", "merge_duplicate", "adjust_stock", "pack_anyway"})
 
 
 def may_auto_apply(action: str, confidence: float) -> bool:

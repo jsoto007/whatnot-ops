@@ -243,12 +243,13 @@ def ready(app, shop, buyer="lani808"):
     return p
 
 
-def test_the_label_job_looks_again_at_the_buyers_packages_before_it_asks(app, shop):
-    """A45: the job runs later than the press. A second open package for the buyer, which
-    appeared meanwhile, means two labels unless they are combined first: nothing is sent."""
+def test_the_label_job_asks_only_for_the_packages_the_press_chose(app, shop):
+    """A45: the job runs later than the press. A second package that appeared meanwhile is
+    its own package (one label per package, 2026-12-07) but was not part of the press: the
+    job asks for the first only, and a job queued without its show sends nothing."""
     from types import SimpleNamespace
 
-    ready(app, shop)
+    first = ready(app, shop)
     with app.app_context():
         show = db.session.get(Show, shop["show"])
         assert shipping.request_labels(show, user=SimpleNamespace(id=None)) == {"requested": 1}
@@ -261,11 +262,15 @@ def test_the_label_job_looks_again_at_the_buyers_packages_before_it_asks(app, sh
     read_shipments(app, shop)
     with app.app_context():
         shipping.labels_job(payload)
-    assert shop["fake"].labels_requested == []
+    assert shop["fake"].labels_requested == [first["id"]]
+    # Run again (a retry): that shipment is claimed already, nothing is sent twice.
+    with app.app_context():
+        shipping.labels_job(payload)
+    assert shop["fake"].labels_requested == [first["id"]]
     # A job queued before the show was part of it sends nothing: a label cannot be undone.
     with app.app_context():
         shipping.labels_job({k: v for k, v in payload.items() if k != "show_id"})
-    assert shop["fake"].labels_requested == []
+    assert shop["fake"].labels_requested == [first["id"]]
 
 
 @pytest.mark.usefixtures("inline_jobs")  # needs the job to have run by the next line
@@ -320,15 +325,15 @@ def test_a_buyer_who_changed_username_mid_show_is_one_buyer_with_one_label(app, 
     assert out == {"requested": 1} and len(ids["shipment_ids"]) == 1
 
 
-def test_a_renamed_buyer_in_two_open_packages_is_called_out_as_split(app, shop):
+def test_a_renamed_buyer_in_two_open_packages_gets_a_label_for_each(app, shop):
     first, second = renamed(shop)
     parcel(shop, "old_name", [first])
     parcel(shop, "new_name", [second])
     read(app, shop)
     read_shipments(app, shop)
     v = view(app, shop)
-    assert [(b["buyer"], b["state"]) for b in v["buyers"]] == [("new_name", "split")]
-    assert v["labelsToMake"] == 0
+    assert [(b["buyer"], b["state"]) for b in v["buyers"]] == [("new_name", "second")]
+    assert v["labelsToMake"] == 2
 
 
 def test_an_order_cancelled_after_its_package_was_labelled_is_flagged(app, shop):
