@@ -46,23 +46,33 @@ const sale = (over: Partial<Sale>): Sale => ({
   ...over,
 })
 
-function mount(sales: Sale[]) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => (url.endsWith('/sales') ? new Response(JSON.stringify({ sales }), { status: 200 }) : new Response('{}', { status: 404 }))),
-  )
+const BLIND = { id: 8, productId: 2, code: 'BB-01', name: '', priceCents: 500, weightOz: null, onHand: 5, reserved: 0, available: 5, short: 0, lowStockAt: 0, low: false, active: true, aliases: [] }
+
+function mount(sales: Sale[], permissions?: string[]) {
+  if (permissions) auth.me!.permissions = permissions
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/sales')) return new Response(JSON.stringify({ sales }), { status: 200 })
+    if (url === '/api/products') return new Response(JSON.stringify({ products: [{ id: 2, name: 'Beauty Blind Bag', notes: null, active: true, skus: [BLIND] }] }), { status: 200 })
+    if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
+    if (init?.method === 'PATCH') return new Response(JSON.stringify({ picked: false }), { status: 200 })
+    return new Response('{}', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={qc}>
-      <AuthContext.Provider value={auth}>
-        <MemoryRouter initialEntries={['/app/shows/3']}>
-          <Routes>
-            <Route path="/app/shows/:id" element={<ShowDetail />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthContext.Provider>
-    </QueryClientProvider>,
-  )
+  return {
+    fetchMock,
+    ...render(
+      <QueryClientProvider client={qc}>
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter initialEntries={['/app/shows/3']}>
+            <Routes>
+              <Route path="/app/shows/:id" element={<ShowDetail />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 test('a sale shows when it was won, in Central time, and opens what the winner said', async () => {
@@ -477,4 +487,56 @@ test('someone who cannot settle Review questions reads the status, with no butto
   expect(screen.queryByTestId('name-product-5')).toBeNull()
   fireEvent.click(screen.getByTestId('chat-toggle-5'))
   expect(screen.queryByTestId('name-from-chat-5')).toBeNull()
+})
+
+const MANAGER = ['shows.view', 'review.act']
+
+test('a manager can change the product of a standing, named sale from the show page', async () => {
+  const { fetchMock } = mount([sale({ orderId: 8, orderStatus: 'open' })], MANAGER)
+  fireEvent.click(await screen.findByTestId('change-product-1'))
+  expect(await screen.findByTestId('change-product-save')).toHaveTextContent('Change the product')
+  const box = screen.getByRole('combobox', { name: /New product for jess_pulls/ })
+  fireEvent.focus(box)
+  fireEvent.change(box, { target: { value: 'blind' } })
+  fireEvent.click(await screen.findByRole('option', { name: /Blind Bag/ }))
+  const salesReads = () => fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/sales')).length
+  const before = salesReads()
+  fireEvent.click(screen.getByTestId('change-product-save'))
+  await waitFor(() => {
+    const patch = fetchMock.mock.calls.find(([u, init]) => init?.method === 'PATCH' && /\/api\/orders\/sales\/1\/product$/.test(String(u)))
+    expect(patch && JSON.parse(String(patch[1]!.body))).toEqual({ skuId: 8 })
+  })
+  // the list is read again and the same message as on Orders is shown
+  expect(await screen.findByTestId('product-named')).toHaveTextContent("jess_pulls's line 29 is now Beauty Blind Bag. The Holo slab is back in stock.")
+  expect(salesReads()).toBeGreaterThan(before)
+  expect(screen.queryByTestId('change-product-save')).toBeNull()
+})
+
+test('a sale with two products offers one change per product, and one more can be added', async () => {
+  const bag = { id: 8, code: 'BB-01', name: '', productName: 'Beauty Blind Bag' }
+  mount([sale({ orderId: 8, orderStatus: 'paid', status: 'paid', products: [{ rowId: 61, quantity: 1, shareCents: 750, sku: { id: 4, code: 'HOLO', name: '', productName: 'Holo slab' } }, { rowId: 62, quantity: 1, shareCents: 750, sku: bag }] })], MANAGER)
+  const group = await screen.findByTestId('sale-1')
+  expect(within(group).getByRole('button', { name: 'Change Holo slab' })).toBeInTheDocument()
+  expect(within(group).getByRole('button', { name: 'Change Beauty Blind Bag' })).toBeInTheDocument()
+  fireEvent.click(within(group).getByTestId('add-product-1'))
+  expect(await screen.findByTestId('change-product-save')).toHaveTextContent('Add the product')
+})
+
+test('no change action without review.act, for a shipped order, a cancelled sale or a sale with no product', async () => {
+  const rows = [
+    sale({ id: 1, orderId: 8, orderStatus: 'open' }),
+    sale({ id: 2, buyer: 'shipped_sam', orderId: 9, orderStatus: 'shipped' }),
+    sale({ id: 3, buyer: 'cancel_cat', orderId: 10, orderStatus: 'open', status: 'cancelled' }),
+    sale({ id: 4, buyer: 'nameless_ned', orderId: 11, orderStatus: 'open', sku: null, status: 'detected' }),
+  ]
+  const { unmount } = mount(rows, ['shows.view'])
+  await screen.findByTestId('sale-1')
+  expect(screen.queryByTestId('change-product-1')).toBeNull()
+  unmount()
+  mount(rows, MANAGER)
+  expect(await screen.findByTestId('change-product-1')).toBeInTheDocument()
+  for (const id of [2, 3, 4]) {
+    expect(screen.queryByTestId(`change-product-${id}`)).toBeNull()
+    expect(screen.queryByTestId(`add-product-${id}`)).toBeNull()
+  }
 })

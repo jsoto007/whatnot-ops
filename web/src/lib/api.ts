@@ -348,6 +348,8 @@ export interface Sale {
   /** Free gifts packed with this lot ("Gift 2" on the order slips); set by a person. */
   giftCount: number
   orderId: number | null
+  /** The buyer's order status, on a show's sales list only (decides whether the product can still be changed). */
+  orderStatus?: OrderStatus | null
   externalOrderId: string | null
   paidAt: string | null
   seq: number | null

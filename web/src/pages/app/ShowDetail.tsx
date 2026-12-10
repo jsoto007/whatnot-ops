@@ -5,10 +5,11 @@ import { useAuth } from '../../auth/useAuth'
 import { DeleteLaptopData } from '../../components/DeleteLaptopData'
 import { MergeShows } from '../../components/MergeShows'
 import { LiveGaps } from '../../components/LiveGaps'
-import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
+import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleProduct, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
 import { SALE_MODE_LABEL, lotLabel, saleLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
 import { ProductPicker } from '../../components/ProductPicker'
+import { ChangeProduct } from '../../components/ChangeProduct'
 import { useDebounced } from '../../lib/useDebounced'
 import { useShowPulse } from '../../lib/useShowPulse'
 import { Kpis, Tally, TopLists } from './Dashboard'
@@ -363,6 +364,23 @@ function canName(s: Sale, canReview: boolean): boolean {
 }
 
 /**
+ * Whether a person can change this sale's product from here: the same rule as the Orders page
+ * (`Actions`, `OrderProducts`): `review.act`, a sale that stands with a product (paid or
+ * reserved), and its buyer's order neither shipped nor cancelled. A win with no product is
+ * named through the picker beside it instead.
+ */
+function canChange(s: Sale, canReview: boolean): boolean {
+  return canReview && !!s.sku && (s.status === 'paid' || s.status === 'reserved') && s.orderStatus !== 'shipped' && s.orderStatus !== 'cancelled'
+}
+
+/** A change to one sale's products: change one (which, when it holds several), or add one. */
+interface ProductChange {
+  sale: Sale
+  product?: SaleProduct
+  add?: boolean
+}
+
+/**
  * Sales grouped by buyer, the way the team's sheet reads, with the line number so a row can
  * be found in chat. Each sale can open what its winner said around the win, to hold a
  * "can I get the blue one instead" against the item and price recorded. A win still waiting
@@ -374,11 +392,13 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<Set<number>>(() => new Set())
   const [picking, setPicking] = useState<Sale | null>(null)
+  const [changing, setChanging] = useState<ProductChange | null>(null)
   const [toast, setToast] = useState('')
   /** The dialog stays up until the list has refetched, so no button can act on a lot just settled. */
   const named = async (msg: string) => {
     await invalidateSales(qc)
     setPicking(null)
+    setChanging(null)
     setToast(msg)
   }
   const toggle = (id: number) =>
@@ -450,6 +470,19 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
                 <td title={s.rawText ?? ''}>
                   {s.sku ? `${s.sku.productName} ${s.sku.name}`.trim() : s.item}
                   {s.sku ? <code className="sku">{s.sku.code}</code> : <span className="badge warn">unmatched</span>}
+                  {canChange(s, canReview) && (
+                    <div className="row-actions">
+                      {/* One product: change it. Several ("two for one"): change each by name, as Orders does. */}
+                      {((s.products ?? []).length > 1 ? s.products! : [undefined]).map((p) => (
+                        <button key={p?.rowId ?? 0} type="button" className="btn ghost small" onClick={() => setChanging({ sale: s, product: p })} data-testid={`change-product-${s.id}`}>
+                          {p ? `Change ${p.sku.productName}` : 'Change product'}
+                        </button>
+                      ))}
+                      <button type="button" className="btn ghost small" onClick={() => setChanging({ sale: s, add: true })} data-testid={`add-product-${s.id}`}>
+                        Add a product
+                      </button>
+                    </div>
+                  )}
                 </td>
                 <td className="num">{s.quantity}</td>
                 <td className="num">{money((s.priceCents ?? 0) * s.quantity)}</td>
@@ -491,6 +524,7 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
           )}
         </tbody>
       </table>
+      {changing && <ChangeProduct sale={changing.sale} buyer={changing.sale.buyer} showDate={changing.sale.showDate} product={changing.product} add={changing.add} onClose={() => setChanging(null)} onDone={named} />}
       {picking?.review && (
         <ProductPicker
           // One win at a time: here the person is reading this winner's own chat, so the

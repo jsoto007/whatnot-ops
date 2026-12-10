@@ -216,6 +216,14 @@ def _products(s) -> list[dict] | None:
     ]
 
 
+def _order_status(s) -> str | None:
+    from sqlalchemy import inspect
+
+    if "order" in inspect(s).unloaded or s.order is None:
+        return None
+    return s.order.status.value
+
+
 def _listing(s) -> dict | None:
     from .models import SaleStatus
     from .services.whatnot import catalog
@@ -302,6 +310,9 @@ def sale(
         "flagged": s.flagged,
         "giftCount": s.gift_count,
         "orderId": s.order_id,
+        # The buyer's order status, only where the caller loaded `Sale.order` (the show's
+        # sales list: it decides whether "Change product" is offered). None otherwise.
+        "orderStatus": _order_status(s),
         "externalOrderId": s.external_order_id,
         "paidAt": s.paid_at.isoformat() if s.paid_at else None,
         "seq": s.event.message.seq if s.event else None,
