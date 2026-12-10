@@ -51,11 +51,13 @@ from ..models import (
     Show,
     Sku,
     WhatnotLot,
+    WhatnotShipment,
     WhatnotShow,
 )
 from . import giveaways, order_board, rules, sale_chat, sale_items, shipments
 from .orders import STANDING, settled_unnamed_ids
 from .whatnot import connection, watch
+from .whatnot.shipping import _ships
 
 NO_PICK = "No Pick"
 # The Review reason `pipeline.set_sale_status` opens when a paid win is cancelled or declined
@@ -207,6 +209,27 @@ def _said(lines: list[dict]) -> tuple[list[str], int]:
     return kept, len(said) - len(kept)
 
 
+BOX_SIZE = 4
+
+
+def slip_boxes(rows: list, packages: list | None = None) -> list[list]:
+    """A buyer's rows grouped into boxes. The owner's rule: follow Whatnot when it split the
+    buyer, else every `BOX_SIZE`. `packages` holds each row's Whatnot package (parcel id; None
+    when the row is in none that ships, or nothing is known). With two or more distinct
+    packages, one box per package in package (shipment id) order, each with its rows in win
+    order, the rows in no package together in a last box. Otherwise one box up to `BOX_SIZE`
+    rows, else consecutive chunks of `BOX_SIZE`. The one place to change how boxes are cut."""
+    keys = packages if packages is not None and len(packages) == len(rows) else [None] * len(rows)
+    named = sorted({k for k in keys if k is not None})
+    if len(named) >= 2:
+        boxes = [[r for r, k in zip(rows, keys, strict=True) if k == n] for n in named]
+        rest = [r for r, k in zip(rows, keys, strict=True) if k is None]
+        return boxes + ([rest] if rest else [])
+    if len(rows) <= BOX_SIZE:
+        return [list(rows)]
+    return [list(rows[i : i + BOX_SIZE]) for i in range(0, len(rows), BOX_SIZE)]
+
+
 _GIVEAWAY = re.compile(r"give\s*-?\s*away|gift", re.I)
 
 
@@ -308,6 +331,22 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
     whatnot = shipments.for_show(show)
     lots = whatnot["lots"] if whatnot else []
     unit_priced = whatnot["unitPriced"] if whatnot else set()
+    # Which of Whatnot's packages each lot is in: only a parcel that ships is a package (a
+    # cancelled one is none). One query for the show.
+    parcel_ids = {lot.shipment_id for lot in lots}
+    ships = (
+        {
+            sid
+            for sid, status in db.session.execute(
+                select(WhatnotShipment.id, WhatnotShipment.api_status).where(
+                    WhatnotShipment.id.in_(parcel_ids)
+                )
+            )
+            if _ships(status)
+        }
+        if parcel_ids
+        else set()
+    )
     matched = match_lots(lots, list(sales)) if lots else {}
     used = {s.id for s in matched.values()}
     # Whatnot's order for a win the host declined or cancelled after picking began still
@@ -375,6 +414,7 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
                     ),
                     "continued": not first,
                     "whatnotOrder": lot.whatnot_order_id,
+                    "package": lot.shipment_id if lot.shipment_id in ships else None,
                     "inApp": s is not None,
                     "onWhatnot": True,
                     **pick_chat(
@@ -498,6 +538,14 @@ def build(show: Show, *, only: str | None = None, one: str | None = None) -> dic
         # A row that says "take it out" is no item to pack.
         b["items"] = sum(1 for r in b["rows"] if not r.get("closed"))
         b["gifts"] = sum(r["giftCount"] for r in b["rows"])
+        # Which rows go in which box: [first, end) row positions, so the page slices `rows`.
+        cut = slip_boxes(b["rows"], [r.pop("package", None) for r in b["rows"]])
+        b["rows"] = [r for box in cut for r in box]
+        at = 0
+        b["boxes"] = []
+        for n, box in enumerate(cut, 1):
+            b["boxes"].append({"n": n, "of": len(cut), "from": at, "to": at + len(box)})
+            at += len(box)
         w = seen.get(key)
         # Whatnot's Shipments table for this buyer: None = not read yet, or not listed there.
         b["whatnot"] = (

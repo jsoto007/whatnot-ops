@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
 import { api, apiGet, money, type BuyerSlip, type OrderSlips as Doc, type SlipRow } from '../../lib/api'
 import { fmtLongDate, fmtWhen, sheetDate } from '../../lib/format'
-import { orderStatusLabel } from '../../lib/labels'
+import { boxWords, orderStatusLabel } from '../../lib/labels'
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 const slipTitle = (b: Pick<BuyerSlip, 'username' | 'items' | 'gifts'>) =>
@@ -114,9 +114,11 @@ export function OrderSlips() {
       ) : (
         <>
           {!buyer && <Cover doc={doc} />}
-          {doc.slips.map((b) => (
-            <Slip key={b.username} b={b} date={sheetDate(doc.showDate)} canEdit={can('orders.fulfill')} />
-          ))}
+          {doc.slips.flatMap((b) =>
+            b.boxes.map((box) => (
+              <Slip key={`${b.username}:${box.n}`} b={b} box={box} date={sheetDate(doc.showDate)} canEdit={can('orders.fulfill')} />
+            )),
+          )}
         </>
       )}
     </section>
@@ -250,10 +252,16 @@ function Cover({ doc }: { doc: Doc }) {
   )
 }
 
-function Slip({ b, date, canEdit }: { b: BuyerSlip; date: string; canEdit: boolean }) {
+function Slip({ b, box, date, canEdit }: { b: BuyerSlip; box: BuyerSlip['boxes'][number]; date: string; canEdit: boolean }) {
+  // A buyer with up to 4 rows has one box and no box words; a bigger one prints a slip per box.
+  const split = box.of > 1
   return (
-    <div className="card slip slips-page" data-testid={`slip-${b.username}`}>
-      <h3 className="slips-buyer">{slipTitle(b)}</h3>
+    <div className="card slip slips-page" data-testid={box.n === 1 ? `slip-${b.username}` : `slip-${b.username}-box-${box.n}`}>
+      <h3 className="slips-buyer">
+        {slipTitle(b)}
+        {split && ` · ${boxWords(box.n, box.of)}`}
+      </h3>
+      {box.n === 1 && (
       <p className="no-print muted small">
         {b.orderId ? <Link to={`/app/orders/${b.orderId}`}>Order #{b.orderId}</Link> : 'Giveaway only'}
         {b.orderStatus && ` · ${orderStatusLabel(b.orderStatus).toLowerCase()}`}
@@ -266,6 +274,7 @@ function Slip({ b, date, canEdit }: { b: BuyerSlip; date: string; canEdit: boole
           </span>
         )}
       </p>
+      )}
       <table className="table slip-table slips-grid">
         <thead>
           <tr>
@@ -278,8 +287,8 @@ function Slip({ b, date, canEdit }: { b: BuyerSlip; date: string; canEdit: boole
           </tr>
         </thead>
         <tbody>
-          {b.rows.map((r, i) => (
-            <Row key={i} r={r} date={date} buyer={b.username} canEdit={canEdit} />
+          {b.rows.slice(box.from, box.to).map((r, i) => (
+            <Row key={box.from + i} r={r} date={date} buyer={b.username} canEdit={canEdit} />
           ))}
         </tbody>
       </table>

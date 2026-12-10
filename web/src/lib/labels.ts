@@ -427,3 +427,6 @@ export const TIER_LABEL: Record<BuyerTier, string> = {
   silver: 'Silver buyer: buys often and spends well',
   copper: 'Copper buyer: has come back and bought again',
 }
+
+/** A big buyer's slips are cut into boxes: the slip title says which box this one is. */
+export const boxWords = (n: number, of: number) => `Box ${n} of ${of}`

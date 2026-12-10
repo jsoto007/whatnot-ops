@@ -496,6 +496,8 @@ export interface BuyerSlip {
   items: number
   gifts: number
   rows: SlipRow[]
+  /** The boxes the rows are packed in: `rows.slice(from, to)`; one box for up to 4 rows. */
+  boxes: { n: number; of: number; from: number; to: number }[]
   /** This buyer on Whatnot's Shipments list; null when not read yet or not listed there. */
   whatnot: { items: number | null; statuses: string[] } | null
 }
