@@ -149,6 +149,7 @@ def accept(body, webhook_id: str) -> str:
         insert(WhatnotEvent)
         .values(
             organization_id=conn.organization_id,
+            connection_id=conn.id,
             webhook_id=webhook_id,
             topic=topic,
             ref=_ref(topic, body.get("data")),

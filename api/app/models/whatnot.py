@@ -81,10 +81,14 @@ class WhatnotEvent(db.Model):
         UniqueConstraint("webhook_id", name="uq_whatnot_events_webhook_id"),
         Index("ix_whatnot_events_org_received", "organization_id", "received_at"),
         Index("ix_whatnot_events_status", "status", "received_at"),
+        Index("ix_whatnot_events_conn_status", "connection_id", "status"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     webhook_id: Mapped[str] = mapped_column(String(80), nullable=False)
     topic: Mapped[str] = mapped_column(String(64), nullable=False)
     # The ids the event names ({"order_id": …}, {"shipment_id": …, "replaced_by": …}).
@@ -106,10 +110,19 @@ class WhatnotSyncState(db.Model):
     __tablename__ = "whatnot_sync_state"
     __table_args__ = (
         UniqueConstraint("organization_id", "resource", name="uq_whatnot_sync_org_resource"),
+        UniqueConstraint(
+            "organization_id",
+            "connection_id",
+            "resource",
+            name="uq_whatnot_sync_org_conn_resource",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     resource: Mapped[str] = mapped_column(String(40), nullable=False)
     cursor: Mapped[dict | None] = mapped_column(JSON)
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -126,10 +139,14 @@ class WhatnotShow(db.Model):
     __table_args__ = (
         UniqueConstraint("organization_id", "whatnot_id", name="uq_whatnot_shows_org_id"),
         Index("ix_whatnot_shows_org_status", "organization_id", "status"),
+        Index("ix_whatnot_shows_conn_status", "connection_id", "status"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     whatnot_id: Mapped[str] = mapped_column(String(40), nullable=False)  # a UUID
     title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     # scheduled | live | stopped (can resume) | ended | cancelled
@@ -179,10 +196,14 @@ class WhatnotOrder(db.Model):
         Index("ix_whatnot_orders_org_show", "organization_id", "whatnot_show_id"),
         Index("ix_whatnot_orders_org_status", "organization_id", "status", "ordered_at"),
         Index("ix_whatnot_orders_org_buyer", "organization_id", text("lower(buyer_username)")),
+        Index("ix_whatnot_orders_conn_status", "connection_id", "status", "ordered_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     whatnot_id: Mapped[str] = mapped_column(String(20), nullable=False)
     # Whatnot's id of the show it was placed in; None for a profile-shop order.
     whatnot_show_id: Mapped[str | None] = mapped_column(String(40))
@@ -255,10 +276,14 @@ class WhatnotVariant(db.Model):
     __table_args__ = (
         UniqueConstraint("organization_id", "whatnot_id", name="uq_whatnot_variants_org_id"),
         Index("ix_whatnot_variants_org_sku", "organization_id", "sku_id"),
+        Index("ix_whatnot_variants_conn", "connection_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     whatnot_id: Mapped[str] = mapped_column(String(40), nullable=False)
     product_id: Mapped[str] = mapped_column(String(20), nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
@@ -287,10 +312,14 @@ class WhatnotReport(db.Model):
     __table_args__ = (
         UniqueConstraint("organization_id", "whatnot_id", name="uq_whatnot_reports_org_id"),
         Index("ix_whatnot_reports_org_status", "organization_id", "status"),
+        Index("ix_whatnot_reports_conn_status", "connection_id", "status"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     whatnot_id: Mapped[str] = mapped_column(String(40), nullable=False)
     report_type: Mapped[str] = mapped_column(String(40), nullable=False)
     # pending | in_progress | completed | failed | cancelled (Whatnot's), then "imported"
@@ -328,10 +357,14 @@ class WhatnotLedgerEntry(db.Model):
         ),
         Index("ix_whatnot_ledger_org_show", "organization_id", "whatnot_show_id"),
         Index("ix_whatnot_ledger_org_completed", "organization_id", "completed_at"),
+        Index("ix_whatnot_ledger_conn_completed", "connection_id", "completed_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     ledger_transaction_id: Mapped[str] = mapped_column(String(64), nullable=False)
     # ORDER_EARNINGS, SHIPPING_CHARGE, CARRIER_ADJUSTMENT, ORDER_REFUND, TIP, …
     transaction_type: Mapped[str] = mapped_column(String(48), nullable=False)

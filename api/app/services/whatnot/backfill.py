@@ -162,7 +162,7 @@ def _refresh_live(org_id: int, client: WhatnotClient) -> bool:
     timer, and neither can run while this holds the worker."""
     for status in sync.ACTIVE:
         for data in client.shows(status):
-            sync.upsert_show(org_id, data)
+            sync.upsert_show(org_id, data, client.connection_id)
     db.session.commit()
     return on_air(org_id)
 
@@ -330,14 +330,17 @@ def backfill_job(payload: dict) -> None:
     from .. import buyers
 
     org_id = payload["org_id"]
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
     if on_air(org_id):
         return  # the timer asks again once the show is over
-    client = client_for(org_id)
+    client = client_for(conn)
     before = int(((connection.sync_state(org_id, RESOURCE).cursor) or {}).get("seen") or 0)
     try:
-        counts = sync._run(org_id, RESOURCE, lambda: run(org_id, client))
+        counts = sync._run(
+            org_id, RESOURCE, lambda: run(org_id, client), connection_id=client.connection_id
+        )
     except WhatnotError:
         # `_run` has kept why. The timer waits longer after each round of failures, so a
         # run that can never work is not asked for every hour for ever.

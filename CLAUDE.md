@@ -421,7 +421,22 @@ commands.
 - **Whatnot Seller API** (`services/whatnot/`, `docs/WHATNOT_API.md`). Whatnot decides
   what was sold, whether it was paid and where a parcel is; the app decides which
   product, the gifts, picking and packing. `client.py` is the only code that calls
-  Whatnot (shared 8 req/s budget in `throttle.py`; a write is retried only when safe).
+  Whatnot (shared 8 req/s budget per seller account in `throttle.py`, `budget_key`; a
+  write is retried only when safe). **One shop is heading for several Whatnot accounts**
+  (Javier's call 2026-12-10: one owner, one inventory, one team, shows on two accounts;
+  design in claude-reports/Whatnot-Multi-Account). A shop still has at most one
+  `WhatnotConnection` (until the contract revision drops `uq_whatnot_connections_org`),
+  but the client comes from the ROW, never from the shop: `client_for(conn)` with the
+  account from `connection.of_row(row)` (an event, a shipment), `for_payload(payload)` (a
+  job; none named = the shop's first) or the loop over `all_active`; with the wrong
+  token the other seller's object reads as missing, and the code takes that as news.
+  `client_for(<shop id>)` is kept only for tests. A client knows its account
+  (`client.connection_id`) and every row stored from what it read is stamped with it
+  (`connection_id` on the eight mirror tables, migration 0046, expand-only);
+  `connection.adopt_orphans` (each timer sweep) gives rows an older release stored to the
+  shop's first account. Whatnot allows up to three selling accounts per person; the app
+  never sends one account's data to another and builds nothing to hide that one shop runs
+  them.
   The token and the webhook signing secret come from env (`WHATNOT_API_TOKEN`,
   `WHATNOT_WEBHOOK_SECRET`) and are never stored; there is no sandbox, so no test may
   reach the real API (`fake.py`, the `fake_whatnot` fixture; `WHATNOT_API=fake` for

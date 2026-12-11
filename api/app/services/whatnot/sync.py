@@ -152,7 +152,10 @@ def _str(value, limit: int) -> str | None:
 # ---------- shows ----------
 
 
-def upsert_show(org_id: int, data: dict) -> WhatnotShow | None:
+def upsert_show(org_id: int, data: dict, connection_id: int | None = None) -> WhatnotShow | None:
+    """Store what Whatnot says about a show, stamped with the account that read it
+    (`connection_id`, the reading client's). A show keeps the account it was first
+    read with."""
     whatnot_id = _str(data.get("id"), 40)
     if whatnot_id is None:
         return None
@@ -165,7 +168,7 @@ def upsert_show(org_id: int, data: dict) -> WhatnotShow | None:
     if row is None:
         db.session.execute(
             insert(WhatnotShow)
-            .values(organization_id=org_id, whatnot_id=whatnot_id)
+            .values(organization_id=org_id, whatnot_id=whatnot_id, connection_id=connection_id)
             .on_conflict_do_nothing(constraint="uq_whatnot_shows_org_id")
         )
         row = db.session.scalar(
@@ -173,6 +176,8 @@ def upsert_show(org_id: int, data: dict) -> WhatnotShow | None:
             .where(WhatnotShow.organization_id == org_id, WhatnotShow.whatnot_id == whatnot_id)
             .with_for_update()
         )
+    if row.connection_id is None and connection_id is not None:
+        row.connection_id = connection_id  # one an older release stored
     status = _str(data.get("status"), 16)
     if status:
         if (
@@ -198,7 +203,7 @@ def upsert_show(org_id: int, data: dict) -> WhatnotShow | None:
 
 def sync_show(org_id: int, client: WhatnotClient, whatnot_id: str) -> WhatnotShow | None:
     try:
-        return upsert_show(org_id, client.show(whatnot_id))
+        return upsert_show(org_id, client.show(whatnot_id), client.connection_id)
     except NotFound:
         return None
 
@@ -209,7 +214,7 @@ def sync_shows(org_id: int, client: WhatnotClient) -> int:
     cutoff = datetime.now(UTC) - RECENT_SHOWS
     for status in ("live", "stopped", "scheduled", "ended", "cancelled"):
         for i, data in enumerate(client.shows(status)):
-            row = upsert_show(org_id, data)
+            row = upsert_show(org_id, data, client.connection_id)
             n += row is not None
             old = row is not None and (row.scheduled_start_at or row.ended_at or cutoff) < cutoff
             if status in ("ended", "cancelled") and (old or i >= 40):
@@ -609,13 +614,19 @@ def _order_values(org_id: int, data: dict) -> dict | None:
     }
 
 
-def upsert_order(org_id: int, data: dict) -> tuple[int | None, bool]:
+def upsert_order(
+    org_id: int, data: dict, connection_id: int | None = None
+) -> tuple[int | None, bool]:
     """Store what Whatnot says about an order. Returns (row id, whether it is new here).
-    An answer older than what is stored is ignored: two reads can finish out of order."""
+    An answer older than what is stored is ignored: two reads can finish out of order.
+    Stamped with the account that read it (`connection_id`, the reading client's); an
+    order keeps the account it was first read with."""
     values = _order_values(org_id, data)
     if values is None:
         return None, False
     update = {k: v for k, v in values.items() if k not in ("organization_id", "whatnot_id")}
+    values["connection_id"] = connection_id
+    update["connection_id"] = db.func.coalesce(WhatnotOrder.connection_id, connection_id)
     if values["buyer_username"] is None:
         # A read without the buyer (a token that lost that permission) keeps who it was.
         update.pop("buyer_username")
@@ -708,7 +719,7 @@ def store_order(org_id: int, client: WhatnotClient, data: dict, *, items: bool |
     Returns (row id, new). An order is stored whole or not at all: when its items cannot be
     read, an order that was new here is taken out again, so a later read finds it new and
     reads its items then (a stored order is never read for its items again unless asked)."""
-    row_id, new = upsert_order(org_id, data)
+    row_id, new = upsert_order(org_id, data, client.connection_id)
     if row_id is None:
         return None, False
     if items if items is not None else new:
@@ -820,7 +831,9 @@ def repair_items(org_id: int, client: WhatnotClient, whatnot_show_ids: list[str]
     left as it is and never stops the read it rides on."""
     if not whatnot_show_ids:
         return 0
-    state = connection.sync_state(org_id, "repair:items")  # (":" keeps it off Settings)
+    state = connection.sync_state(
+        org_id, "repair:items", client.connection_id
+    )  # (":" keeps it off Settings)
     after = int((state.cursor or {}).get("after") or 0)
 
     def bare(*conditions):
@@ -881,7 +894,7 @@ def refresh_open_orders(org_id: int, client: WhatnotClient) -> int:
     last: Forbidden | None = None
     for whatnot_id in ids:
         try:
-            upsert_order(org_id, client.order(whatnot_id))
+            upsert_order(org_id, client.order(whatnot_id), client.connection_id)
             refused = 0
         except NotFound:
             continue
@@ -971,7 +984,7 @@ def _on_order(event: WhatnotEvent) -> None:
     if not order_id:
         return
     org_id = event.organization_id
-    client = client_for(org_id)
+    client = client_for(connection.of_row(event))
     order = sync_order(org_id, client, order_id)
     if order is None:
         return
@@ -988,7 +1001,7 @@ def _on_show(event: WhatnotEvent) -> None:
     if not show_id:
         return
     org_id = event.organization_id
-    ws = sync_show(org_id, client_for(org_id), show_id)
+    ws = sync_show(org_id, client_for(connection.of_row(event)), show_id)
     if ws is None:
         return
     if event.topic == "shows.started" and event.event_at is not None:
@@ -1011,7 +1024,15 @@ def _on_show(event: WhatnotEvent) -> None:
 # ---------- jobs ----------
 
 
-def _run(org_id: int, resource: str, fn, *, flag: bool = True, spaced: timedelta | None = None):
+def _run(
+    org_id: int,
+    resource: str,
+    fn,
+    *,
+    flag: bool = True,
+    spaced: timedelta | None = None,
+    connection_id: int | None = None,
+):
     """Run one kind of reading and keep its bookkeeping: when it last worked, or why not.
     `flag=False` is for a reading the shop can live without (a show's results, the fee
     ledger): a missing permission is recorded for its own page and swallowed, instead of
@@ -1019,8 +1040,9 @@ def _run(org_id: int, resource: str, fn, *, flag: bool = True, spaced: timedelta
     timer spaces out by this interval (`_due` looks at when it STARTED): when it fails it is
     due again `RETRY_AFTER_FAILURE` later, not a whole interval later for a call that never
     worked. (Not at once: the job's own retry, seconds on, must find it spaced so the pass
-    goes on to the live show's orders.)"""
-    state = connection.sync_state(org_id, resource)
+    goes on to the live show's orders.) `connection_id` is the reading account (the
+    client's): the bookkeeping row is stamped with it."""
+    state = connection.sync_state(org_id, resource, connection_id)
     state.last_started_at = datetime.now(UTC)
     db.session.commit()
     answered = worked()
@@ -1030,8 +1052,8 @@ def _run(org_id: int, resource: str, fn, *, flag: bool = True, spaced: timedelta
         db.session.rollback()
         optional = not flag and isinstance(e, Forbidden)
         if not optional:
-            connection.note_failure(org_id, e, resource)
-        state = connection.sync_state(org_id, resource)
+            connection.note_failure(org_id, e, resource, connection_id)
+        state = connection.sync_state(org_id, resource, connection_id)
         state.last_error = f"{type(e).__name__} {e.problem}".strip()[:240]
         if spaced is not None:
             state.last_started_at = datetime.now(UTC) - spaced + RETRY_AFTER_FAILURE
@@ -1039,7 +1061,7 @@ def _run(org_id: int, resource: str, fn, *, flag: bool = True, spaced: timedelta
         if optional:
             return None
         raise
-    state = connection.sync_state(org_id, resource)
+    state = connection.sync_state(org_id, resource, connection_id)
     before = state.last_error
     state.last_ok_at, state.last_error = datetime.now(UTC), None
     if isinstance(counts, dict):
@@ -1049,13 +1071,20 @@ def _run(org_id: int, resource: str, fn, *, flag: bool = True, spaced: timedelta
     return counts
 
 
-def _attempt(org_id: int, resource: str, fn, spaced: timedelta | None):
+def _attempt(
+    org_id: int,
+    resource: str,
+    fn,
+    spaced: timedelta | None,
+    *,
+    connection_id: int | None = None,
+):
     """`_run` for a reading the timer's pass can do without: a failure is recorded (and the
     connection flagged when it is the token's), the reading is due again in minutes, and the
     pass carries on. Returns the failure, or None. A token Whatnot rejects is not carried on
     from: nothing behind it can work, and the job's retry is how it is asked again."""
     try:
-        _run(org_id, resource, fn, spaced=spaced)
+        _run(org_id, resource, fn, spaced=spaced, connection_id=connection_id)
     except Unauthorized:
         raise
     except WhatnotError as e:
@@ -1067,9 +1096,10 @@ def _attempt(org_id: int, resource: str, fn, spaced: timedelta | None):
 @jobs.handler("whatnot_sync_show")
 def sync_show_job(payload: dict) -> None:
     org_id, whatnot_show_id = payload["org_id"], payload["whatnot_show_id"]
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
-    client = client_for(org_id)
+    client = client_for(conn)
 
     def read():
         ws = sync_show(org_id, client, whatnot_show_id)
@@ -1079,7 +1109,7 @@ def sync_show_job(payload: dict) -> None:
         link_recordings(org_id)
         return sync_show_orders(org_id, client, ws)
 
-    _run(org_id, "orders", read)
+    _run(org_id, "orders", read, connection_id=client.connection_id)
     _after_orders(org_id, {whatnot_show_id}, client)
     from . import results, shipping
 
@@ -1242,17 +1272,24 @@ def sync_job(payload: dict) -> None:
     """The timer's pass for one shop: the show list, unsettled orders, and a live show's
     orders when Whatnot has been quiet (webhooks not set up, or not arriving)."""
     org_id = payload["org_id"]
-    conn = connection.active(org_id)
+    conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(org_id)
+    client = client_for(conn)
+    cid = client.connection_id  # an int: the row itself is expired by every commit
     if _due(org_id, "shows", SHOWS_EVERY):
         # A failed list is recorded and tried again in minutes (`_run`); the pass goes on with
         # the shows it already knows, so a list that keeps failing never starves the orders,
         # results and parcels behind it.
-        _attempt(org_id, "shows", lambda: {"shows": sync_shows(org_id, client)}, SHOWS_EVERY)
+        _attempt(
+            org_id,
+            "shows",
+            lambda: {"shows": sync_shows(org_id, client)},
+            SHOWS_EVERY,
+            connection_id=cid,
+        )
         db.session.commit()
-    conn = connection.active(org_id)
+    conn = connection.of_id(org_id, cid)
     quiet = conn.last_event_at is None or datetime.now(UTC) - conn.last_event_at > LIVE_POLL_QUIET
     now = datetime.now(UTC)
     # Whatnot's live or paused shows that are on air: one it never ended is over after 12
@@ -1300,7 +1337,11 @@ def sync_job(payload: dict) -> None:
         # A failure does not stop the rest of the pass: it is raised at the end, so the job
         # is retried and nothing behind it (open orders, results, parcels) is starved.
         orders_failure = _attempt(
-            org_id, "orders", lambda: sync_orders_of(org_id, client, to_read), None
+            org_id,
+            "orders",
+            lambda: sync_orders_of(org_id, client, to_read),
+            None,
+            connection_id=cid,
         )
         if orders_failure is None:
             if (connection.sync_state(org_id, "orders").counts or {}).get("stalled"):
@@ -1349,6 +1390,7 @@ def sync_job(payload: dict) -> None:
             "open_orders",
             lambda: {"orders": refresh_open_orders(org_id, client)},
             OPEN_ORDERS_HOOKED if hooked else OPEN_ORDERS_EVERY,
+            connection_id=cid,
         )
         db.session.commit()
         after = _open_by_show(org_id)
@@ -1420,13 +1462,28 @@ def _open_by_show(org_id: int) -> dict:
 
 
 def schedule_all() -> int:
-    """Queue the timer's pass for every connected shop (the worker's sweep calls this)."""
-    orgs = db.session.scalars(
-        select(WhatnotConnection.organization_id).where(WhatnotConnection.disconnected_at.is_(None))
+    """Queue the timer's pass for every connected account (the worker's sweep calls this),
+    and give the rows an older release stored with no account to theirs
+    (`connection.adopt_orphans`). Returns how many shops."""
+    accounts = db.session.execute(
+        select(WhatnotConnection.organization_id, WhatnotConnection.id)
+        .where(WhatnotConnection.disconnected_at.is_(None))
+        .order_by(WhatnotConnection.id)
     ).all()
-    for org_id in orgs:
+    orgs: list[int] = []
+    for org_id, connection_id in accounts:
+        if org_id not in orgs:
+            orgs.append(org_id)
+            try:
+                connection.adopt_orphans(org_id)
+            except Exception:  # noqa: BLE001 - bookkeeping: the passes are queued all the same
+                log.warning("whatnot rows of shop %s not given their account yet", org_id)
         jobs.enqueue(
-            "whatnot_sync", {"org_id": org_id}, org_id=org_id, dedupe_key=f"whatnot_sync:{org_id}"
+            "whatnot_sync",
+            {"org_id": org_id, "connection_id": connection_id},
+            org_id=org_id,
+            # Per shop while a shop has one account (an older worker queues the same key).
+            dedupe_key=f"whatnot_sync:{org_id}",
         )
     db.session.commit()
     return len(orgs)

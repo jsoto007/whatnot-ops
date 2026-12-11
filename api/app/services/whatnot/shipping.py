@@ -230,6 +230,7 @@ def store_shipment(
     name = _str(recipient.get("username"), 80) or next(
         (o.buyer_username for o, _ in held if o.buyer_username), None
     )
+    fresh = row is None  # new here, or a scraped row this read now ties to Whatnot
     if row is None:
         row = _adopt_scraped_row(org_id, [o.whatnot_id for o, _ in held])
         if row is None:
@@ -244,6 +245,7 @@ def store_shipment(
                     row_key=_row_key(org_id, whatnot_id),
                     recipient=name.lstrip("@"),
                     whatnot_id=whatnot_id,
+                    connection_id=client.connection_id,
                 )
                 .on_conflict_do_nothing()
             )
@@ -256,6 +258,11 @@ def store_shipment(
                 .with_for_update()
             )
         row.whatnot_id = whatnot_id
+        if fresh and row.connection_id is None:
+            # The account that read it. (A row an older release stored without one is
+            # given its account by `connection.adopt_orphans`, which leaves
+            # `updated_at` alone: here it would move.)
+            row.connection_id = client.connection_id
         # Another reader may have stored this same shipment while we waited for the row:
         # the "older answer loses" check again, now that the row is ours.
         if None not in (updated, row.whatnot_updated_at) and updated < row.whatnot_updated_at:
@@ -1162,9 +1169,10 @@ def labels_job(payload: dict) -> None:
     before its request goes out, so running this job again, or two of them at once, sends
     nothing a second time. A refusal is recorded on the shipment and the rest go on."""
     org_id = payload["org_id"]
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
-    client = client_for(org_id)
+    client = client_for(conn)
     ids = payload.get("shipment_ids", [])
     show_id = payload.get("show_id")
     allowed = _still_askable(org_id, show_id, ids)
@@ -1279,7 +1287,7 @@ def label_pdf(row: WhatnotShipment, *, slip: bool = True) -> tuple[bytes, str]:
     kept: the file shows the buyer's address, and the link to it is short-lived on purpose."""
     if not row.whatnot_id:
         raise ShippingError("This shipment was read from Seller Hub, not from Whatnot's API.")
-    data = client_for(row.organization_id).shipment(row.whatnot_id)
+    data = client_for(connection.of_row(row)).shipment(row.whatnot_id)
     # Asked of Whatnot now, not read from what is stored: it may have been cancelled since.
     if _void(data.get("status"), data.get("replacement_shipment_id")) or _void(
         row.api_status, row.replaced_by
@@ -1647,7 +1655,7 @@ def _after_shipments(org_id: int, show_ids: set[int | None]) -> None:
 def _on_shipment(event: WhatnotEvent) -> None:
     ref = event.ref or {}
     org_id = event.organization_id
-    client = client_for(org_id)
+    client = client_for(connection.of_row(event))
     shows: set[int | None] = set()
     for whatnot_id in (ref.get("shipment_id"), ref.get("replaced_by")):
         if whatnot_id:
@@ -1663,16 +1671,17 @@ def read_show(org_id: int, client: WhatnotClient, ws: WhatnotShow) -> dict:
     out = sync_recent_shipments(org_id, client, start - sync.SHOW_LEAD)
     # When this show's parcels were last read in full: labels wait for a read that began
     # after the show ended (see _complete).
-    connection.sync_state(org_id, f"shipments:{ws.id}").last_ok_at = began
+    connection.sync_state(org_id, f"shipments:{ws.id}", client.connection_id).last_ok_at = began
     return out
 
 
 @jobs.handler("whatnot_sync_shipments")
 def sync_shipments_job(payload: dict) -> None:
     org_id = payload["org_id"]
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
-    client = client_for(org_id)
+    client = client_for(conn)
     whatnot_show_id = payload.get("whatnot_show_id")
 
     def read():
@@ -1681,7 +1690,7 @@ def sync_shipments_job(payload: dict) -> None:
             return read_show(org_id, client, ws)
         return sync_recent_shipments(org_id, client, datetime.now(UTC) - RECENT)
 
-    sync._run(org_id, "shipments", read)
+    sync._run(org_id, "shipments", read, connection_id=client.connection_id)
     db.session.commit()
     shows = set(
         db.session.scalars(
