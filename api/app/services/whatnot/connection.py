@@ -235,26 +235,33 @@ def note_failure(
         )
         if resource:
             why = f"{type(e).__name__} {e.problem}".strip()[:240]
-            c.execute(
-                insert(WhatnotSyncState)
-                .values(
-                    organization_id=org_id,
-                    resource=resource,
-                    last_error=why,
-                    connection_id=connection_id,
+            # Names no unique key: the next release replaces the one-row-per-shop key with a
+            # per-account one while this code may still be running. Update the row, else make
+            # it; an insert that lost a race to another one updates the winner.
+            mark = (
+                update(WhatnotSyncState)
+                .where(
+                    WhatnotSyncState.organization_id == org_id,
+                    WhatnotSyncState.resource == resource,
                 )
-                .on_conflict_do_update(
-                    # The one-row-per-shop key stays until the contract revision (an older
-                    # release still names it).
-                    constraint="uq_whatnot_sync_org_resource",
-                    set_={
-                        "last_error": why,
-                        "connection_id": db.func.coalesce(
-                            WhatnotSyncState.connection_id, connection_id
-                        ),
-                    },
+                .values(
+                    last_error=why,
+                    connection_id=db.func.coalesce(WhatnotSyncState.connection_id, connection_id),
                 )
             )
+            if not c.execute(mark).rowcount:
+                made = c.execute(
+                    insert(WhatnotSyncState)
+                    .values(
+                        organization_id=org_id,
+                        resource=resource,
+                        last_error=why,
+                        connection_id=connection_id,
+                    )
+                    .on_conflict_do_nothing()
+                ).rowcount
+                if not made:
+                    c.execute(mark)
 
 
 # The readings whose missing permission flags the connection (a show's results, the fee
