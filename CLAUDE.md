@@ -424,21 +424,44 @@ commands.
   Whatnot (shared 8 req/s budget per seller account in `throttle.py`, `budget_key`; a
   write is retried only when safe). **One shop is heading for several Whatnot accounts**
   (Javier's call 2026-12-10: one owner, one inventory, one team, shows on two accounts;
-  design in claude-reports/Whatnot-Multi-Account). A shop still has at most one
-  `WhatnotConnection` (until the contract revision drops `uq_whatnot_connections_org`),
-  but the client comes from the ROW, never from the shop: `client_for(conn)` with the
+  design in claude-reports/Whatnot-Multi-Account). Migration 0047 dropped the one-account
+  keys, so a shop may hold several `WhatnotConnection` rows, but connecting a second one is
+  not offered until chat, recordings and sales are kept per account and Settings names them.
+  The client comes from the ROW, never from the shop: `client_for(conn)` with the
   account from `connection.of_row(row)` (an event, a shipment), `for_payload(payload)` (a
   job; none named = the shop's first) or the loop over `all_active`; with the wrong
   token the other seller's object reads as missing, and the code takes that as news.
-  `client_for(<shop id>)` is kept only for tests. A client knows its account
-  (`client.connection_id`) and every row stored from what it read is stamped with it
-  (`connection_id` on the eight mirror tables, migration 0046, expand-only);
+  `client_for(<shop id>)` is kept only for tests and refuses a shop with several accounts.
+  A client knows its account (`client.connection_id`) and every row stored from what it
+  read is stamped with it (`connection_id` on the eight mirror tables, migration 0046);
   `connection.adopt_orphans` (each timer sweep) gives rows an older release stored to the
-  shop's first account. Whatnot allows up to three selling accounts per person; the app
-  never sends one account's data to another and builds nothing to hide that one shop runs
-  them.
-  The token and the webhook signing secret come from env (`WHATNOT_API_TOKEN`,
-  `WHATNOT_WEBHOOK_SECRET`) and are never stored; there is no sandbox, so no test may
+  shop's first account. **Every read is one account's**: its bookkeeping row
+  (`connection.sync_state(org, resource, connection_id)`; none named = the shop's first,
+  only for what is shop-wide: `tests/test_whatnot_two_accounts.py` checks every call), its
+  rows (`sync._of_account`: a row with no account is the first's), its jobs (payload
+  `connection_id`, dedupe keys with the account) and its on-air pause (`on_air_now(org,
+  cid)`; the 90-day backfill and the daily catalog read pause while ANY account is live:
+  they share the one worker). One account's read never marks, sweeps as gone or re-reads
+  another's shows, orders, listings or ledger lines, and an upsert never rewrites a row
+  another account holds (`sync.same_account`, logged as a collision). **A money gate reads
+  the account of the show it is about**: `orders.decides` and the auto-apply
+  (`apply_show_job`, `queue_apply`) use that account's `orders_mode`, `auto_since` and
+  `problem`, never the shop's first. Whatnot allows up to three selling accounts per
+  person; the app never sends one account's data to another and builds nothing to hide
+  that one shop runs them.
+  **Tokens.** One per account, from env only, never stored or logged: `WHATNOT_API_TOKEN`
+  (slot MAIN) and `WHATNOT_API_TOKEN_<NAME>` (`[A-Z0-9]{1,20}`, a label the developer
+  picks); `tokens.py` learns each token's seller from `/users/me` (kept 10 minutes in
+  memory) and gives an account the token whose seller it is. Only the plain token, alone on
+  the server, of a shop with ONE account goes to it unchecked (no call); a named token, or
+  any token once the shop holds two accounts, goes only to the seller Whatnot says it is
+  (a wrong token would read the other seller's orders as this one's, and the collision
+  guards would keep them so). An account with no token on the server is flagged
+  `token_missing` (`connection.client_or_flag`: its jobs return quietly, the others go on;
+  it counts as blind in `orders.BLIND`). Webhook secrets follow the same pattern
+  (`WHATNOT_WEBHOOK_SECRET`, `WHATNOT_WEBHOOK_SECRET_<NAME>`): a delivery signed with any
+  of them is accepted and belongs to the seller its body names.
+  The token and the webhook signing secret come from env and are never stored; there is no sandbox, so no test may
   reach the real API (`fake.py`, the `fake_whatnot` fixture; `WHATNOT_API=fake` for
   dev and e2e). A webhook is a hint: handlers read the resource again and never act
   on the body (`webhooks.py`, stored once by `webhook-id`). Orders run through the

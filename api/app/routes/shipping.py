@@ -67,7 +67,11 @@ def refresh(show_id: int):
 
     job = jobs.enqueue(
         "whatnot_sync_show",
-        {"org_id": show.organization_id, "whatnot_show_id": ws.whatnot_id},
+        {
+            "org_id": show.organization_id,
+            "whatnot_show_id": ws.whatnot_id,
+            "connection_id": ws.connection_id,  # the show's own account reads it
+        },
         org_id=show.organization_id,
         dedupe_key=f"whatnot_sync_show:{show.organization_id}:{ws.whatnot_id}",
     )

@@ -4,19 +4,20 @@ The access token is the server's (`WHATNOT_API_TOKEN`, environment only). Connec
 Whatnot who that token belongs to and remembers the answer for the shop: from then on
 webhooks for that seller reach this shop and the syncs run. Nothing here stores the token.
 
-A shop is heading for several Whatnot accounts (one `WhatnotConnection` row each; see
-claude-reports/Whatnot-Multi-Account). Until the second one may connect, every shop has at
-most one row, but code already asks for "the account of this row / this job" (`of_row`,
-`for_payload`, `all_active`) rather than "the shop's", and every row read from Whatnot
-carries the `connection_id` it was read with (`adopt_orphans` fills in what an older release
-wrote without it).
+A shop can sell on several Whatnot accounts: one `WhatnotConnection` row each, each read with
+its own token (`tokens.py`). Code asks for "the account of this row / this job" (`of_row`,
+`for_payload`, `all_active`), never "the shop's"; every row read from Whatnot carries the
+`connection_id` it was read with (`adopt_orphans` fills in what an older release wrote
+without it), and each account keeps its own bookkeeping (`sync_state`). Connecting a second
+account is still refused (`connect`): chat, recordings and sales are not yet kept apart by
+account.
 """
 
 import logging
 from datetime import UTC, datetime
 
 from flask import current_app
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.dialects.postgresql import insert
 
@@ -32,6 +33,7 @@ from .client import (
     make_client,
 )
 from .throttle import acquire, budget_key
+from .tokens import TokenMissing
 
 log = logging.getLogger(__name__)
 
@@ -41,11 +43,13 @@ class ConnectionError(Exception):  # noqa: A001 - a route error, in the shop's w
 
 
 def configured() -> bool:
-    return bool(current_app.config.get("WHATNOT_API_TOKEN"))
+    cfg = current_app.config
+    return bool(cfg.get("WHATNOT_API_TOKEN") or cfg.get("WHATNOT_API_TOKENS"))
 
 
 def webhooks_configured() -> bool:
-    return bool(current_app.config.get("WHATNOT_WEBHOOK_SECRET"))
+    cfg = current_app.config
+    return bool(cfg.get("WHATNOT_WEBHOOK_SECRET") or cfg.get("WHATNOT_WEBHOOK_SECRETS"))
 
 
 def get(org_id: int) -> WhatnotConnection | None:
@@ -70,6 +74,23 @@ def active(org_id: int) -> WhatnotConnection | None:
         .order_by(WhatnotConnection.id)
         .limit(1)
     )
+
+
+def is_first(conn: WhatnotConnection) -> bool:
+    """Whether this is its shop's first account (the one connected with the server's plain
+    token): connected or not, the oldest row."""
+    return standing(conn)[0]
+
+
+def standing(conn: WhatnotConnection) -> tuple[bool, bool]:
+    """(whether it is its shop's first account, whether the shop holds more than one),
+    connected or not, in one statement."""
+    low, held = db.session.execute(
+        select(db.func.min(WhatnotConnection.id), db.func.count()).where(
+            WhatnotConnection.organization_id == conn.organization_id
+        )
+    ).one()
+    return low == conn.id, held > 1
 
 
 def all_active(org_id: int) -> list[WhatnotConnection]:
@@ -123,7 +144,18 @@ _ADOPTED = (
     ("whatnot_variants", ""),
     ("whatnot_reports", ""),
     ("whatnot_ledger", ""),
-    ("whatnot_sync_state", ""),
+    # A bookkeeping row whose account already has its own for that reading stays as it is,
+    # and so do two left with no account for the same reading (an older release's race
+    # during a deploy): stamping both would break the per-account key and, with it, this
+    # whole statement at every sweep. `sync_state` takes one of them when it is next used.
+    (
+        "whatnot_sync_state",
+        " AND NOT EXISTS (SELECT 1 FROM whatnot_sync_state o"
+        " WHERE o.organization_id = whatnot_sync_state.organization_id"
+        " AND o.resource = whatnot_sync_state.resource"
+        " AND (o.connection_id = :cid"
+        " OR (o.connection_id IS NULL AND o.id <> whatnot_sync_state.id)))",
+    ),
     ("whatnot_events", ""),
 )
 _ADOPT_SQL = sql(
@@ -168,6 +200,8 @@ def by_seller(seller_id: str) -> WhatnotConnection | None:
 
 
 def _problem_code(e: WhatnotError) -> str:
+    if isinstance(e, TokenMissing):
+        return TOKEN_MISSING
     if isinstance(e, Unauthorized):
         return "token_rejected"
     if isinstance(e, Forbidden):
@@ -178,17 +212,53 @@ def _problem_code(e: WhatnotError) -> str:
 # The token works, but for another Whatnot account than the shop's. No read can end this
 # (the reads of that other account succeed): only a check that finds the right account does.
 WRONG_ACCOUNT = "wrong_account"
+# The server has no token for this account (its variable is not set on this process).
+TOKEN_MISSING = "token_missing"
 
 
-def _forget_rejections(org_id: int) -> None:
+def flag_missing(org_id: int, connection_id: int | None) -> None:
+    """The server has no token for this account (`TOKEN_MISSING`): say so on it."""
+    conn = of_id(org_id, connection_id)
+    if conn is not None:
+        log.warning("whatnot: no access token on this server for account %s", conn.id)
+        note_problem(conn, code=TOKEN_MISSING)
+
+
+def client_or_flag(conn: WhatnotConnection):
+    """The account's client, or None after flagging the account when the server has no token
+    for it (`TOKEN_MISSING`) or Whatnot refused the one that may be its own: a job for it
+    returns quietly instead of failing and retrying until the token is fixed. The other
+    accounts' jobs go on."""
+    from .client import client_for
+
+    try:
+        return client_for(conn)
+    except TokenMissing:
+        log.warning("whatnot: no access token on this server for account %s", conn.id)
+        note_problem(conn, code=TOKEN_MISSING)
+        db.session.commit()
+        return None
+    except Unauthorized as e:
+        # Finding the account's token, Whatnot refused one of the server's tokens: noted on
+        # the account like a refused read (the timer tries again at its next pass).
+        note_failure(conn.organization_id, e, None, conn.id)
+        db.session.commit()
+        return None
+
+
+def _forget_rejections(org_id: int, connection_id: int | None = None) -> None:
     """The token was just accepted: a read that failed because it was not is over too, and
     must not keep saying "cannot read Whatnot" until that kind of read happens to run (the
-    daily ledger would hold it all night)."""
+    daily ledger would hold it all night). Only that account's reads: another account's
+    token is another token (a row with no account yet is the first account's)."""
+    from .sync import _of_account
+
     db.session.execute(
         update(WhatnotSyncState)
         .where(
             WhatnotSyncState.organization_id == org_id,
             WhatnotSyncState.last_error.startswith("Unauthorized"),
+            _of_account(WhatnotSyncState, connection_id),
         )
         .values(last_error=None)
     )
@@ -198,7 +268,7 @@ def note_ok(conn: WhatnotConnection) -> None:
     now = datetime.now(UTC)
     conn.last_checked_at = conn.last_ok_at = now
     conn.problem = conn.problem_at = None
-    _forget_rejections(conn.organization_id)
+    _forget_rejections(conn.organization_id, conn.id)
 
 
 def note_problem(
@@ -222,46 +292,68 @@ def note_failure(
     permission): remember it so every page can say so. Its own small transaction, because
     the caller is about to roll its work back. `resource` (a kind of reading, as in
     `WhatnotSyncState`) is the one that failed: it is what later clears the problem, when a
-    read of that kind works again (`settle`)."""
+    read of that kind works again (`settle`). Only the reading account (`connection_id`;
+    none named: the shop's first) is flagged: another account's token is another token."""
     if not isinstance(e, Unauthorized | Forbidden):
         return
     with db.engine.begin() as c:
+        cid = connection_id
+        if cid is None:
+            cid = c.scalar(
+                select(WhatnotConnection.id)
+                .where(WhatnotConnection.organization_id == org_id)
+                .order_by(WhatnotConnection.id)
+                .limit(1)
+            )
         c.execute(
             update(WhatnotConnection)
-            .where(WhatnotConnection.organization_id == org_id)
+            .where(WhatnotConnection.organization_id == org_id, WhatnotConnection.id == cid)
             .where(WhatnotConnection.problem.is_distinct_from(_problem_code(e)))
             .where(WhatnotConnection.problem.is_distinct_from(WRONG_ACCOUNT))
             .values(problem=_problem_code(e), problem_at=datetime.now(UTC))
         )
         if resource:
-            why = f"{type(e).__name__} {e.problem}".strip()[:240]
-            # Names no unique key: the next release replaces the one-row-per-shop key with a
-            # per-account one while this code may still be running. Update the row, else make
-            # it; an insert that lost a race to another one updates the winner.
-            mark = (
-                update(WhatnotSyncState)
-                .where(
-                    WhatnotSyncState.organization_id == org_id,
-                    WhatnotSyncState.resource == resource,
-                )
-                .values(
-                    last_error=why,
-                    connection_id=db.func.coalesce(WhatnotSyncState.connection_id, connection_id),
-                )
+            _note_sync_error(c, org_id, resource, cid, f"{type(e).__name__} {e.problem}")
+
+
+def _note_sync_error(c, org_id: int, resource: str, cid: int | None, why: str) -> None:
+    """The account's bookkeeping row for `resource` says why it failed: its own row, else
+    one an older release wrote with no account (it becomes this account's), else a new one.
+    Names no unique key (a release that still runs during a deploy may have another one); an
+    insert that loses a race to another updates the winner."""
+    why = why.strip()[:240]
+    mine = (
+        update(WhatnotSyncState)
+        .where(
+            WhatnotSyncState.organization_id == org_id,
+            WhatnotSyncState.resource == resource,
+            WhatnotSyncState.connection_id.is_not_distinct_from(cid),
+        )
+        .values(last_error=why)
+    )
+    if c.execute(mine).rowcount:
+        return
+    if (
+        cid is not None
+        and c.execute(
+            update(WhatnotSyncState)
+            .where(
+                WhatnotSyncState.organization_id == org_id,
+                WhatnotSyncState.resource == resource,
+                WhatnotSyncState.connection_id.is_(None),
+                _first_id(org_id) == cid,  # a row with no account is the first account's
             )
-            if not c.execute(mark).rowcount:
-                made = c.execute(
-                    insert(WhatnotSyncState)
-                    .values(
-                        organization_id=org_id,
-                        resource=resource,
-                        last_error=why,
-                        connection_id=connection_id,
-                    )
-                    .on_conflict_do_nothing()
-                ).rowcount
-                if not made:
-                    c.execute(mark)
+            .values(last_error=why, connection_id=cid)
+        ).rowcount
+    ):
+        return
+    made = c.execute(
+        insert(WhatnotSyncState)
+        .values(organization_id=org_id, resource=resource, last_error=why, connection_id=cid)
+        .on_conflict_do_nothing()
+    ).rowcount
+    if not made:
+        c.execute(mine)
 
 
 # The readings whose missing permission flags the connection (a show's results, the fee
@@ -270,7 +362,14 @@ FLAGGING = ("shows", "orders", "open_orders", "shipments")
 _ERROR_OF = {"no_permission": "Forbidden"}
 
 
-def settle(org_id: int, resource: str, previous_error: str | None, *, worked: bool = False) -> None:
+def settle(
+    org_id: int,
+    resource: str,
+    previous_error: str | None,
+    *,
+    worked: bool = False,
+    connection_id: int | None = None,
+) -> None:
     """A read of `resource` just worked. Only when it really had an answer from Whatnot
     (`worked`: some reads, say the refresh of open orders with none open, make no call at
     all and so show nothing). A rejected token is the whole token's, so any read
@@ -279,24 +378,28 @@ def settle(org_id: int, resource: str, previous_error: str | None, *, worked: bo
     orders Whatnot sends decide again. The same for "could not be reached". A missing
     permission is one kind of read's: it ends when a read of the kind that hit it works and no
     other flagging reading still hits it. A token that belongs to another account stays until a
-    check finds the right one."""
-    conn = active(org_id)
+    check finds the right one. Only the reading account (`connection_id`; none: the shop's
+    first) and its own readings."""
+    conn = of_id(org_id, connection_id)
     if not worked or conn is None or conn.problem is None or conn.problem == WRONG_ACCOUNT:
         return
-    if conn.problem in ("token_rejected", "unreachable"):
+    if conn.problem in ("token_rejected", "unreachable", TOKEN_MISSING):
         conn.problem = conn.problem_at = None
-        _forget_rejections(org_id)
+        _forget_rejections(org_id, conn.id)
         return
     kind = _ERROR_OF.get(conn.problem)
     if kind is None or not (previous_error or "").startswith(kind):
         return
     if resource not in FLAGGING:
         return  # a reading that never flags says nothing about one that did
+    from .sync import _of_account
+
     elsewhere = db.session.scalar(
         select(db.func.count())
         .select_from(WhatnotSyncState)
         .where(
             WhatnotSyncState.organization_id == org_id,
+            _of_account(WhatnotSyncState, conn.id),
             WhatnotSyncState.resource != resource,
             WhatnotSyncState.last_error.startswith(kind),
             WhatnotSyncState.resource.in_(FLAGGING),
@@ -306,11 +409,19 @@ def settle(org_id: int, resource: str, previous_error: str | None, *, worked: bo
         conn.problem = conn.problem_at = None
 
 
-def _who(org_id: int) -> dict:
-    """Ask Whatnot who the server's token belongs to."""
-    conn = get(org_id)
+def _who(org_id: int, conn: WhatnotConnection | None = None) -> dict:
+    """Ask Whatnot who a token belongs to: this account's (`tokens.token_for`), or with no
+    account named the server's plain token (connecting the shop's first account)."""
+    from .tokens import token_for
+
+    if conn is None:
+        conn = get(org_id)
+        token = None
+    else:
+        first, shared = standing(conn)
+        token = token_for(conn.seller_id, first=lambda: first, shared=lambda: shared)
     key = budget_key(conn if conn is not None else org_id)
-    client = make_client(throttle=lambda: acquire(key))
+    client = make_client(token=token, throttle=lambda: acquire(key))
     me = client.me()
     seller_id = me.get("id")
     if not isinstance(seller_id, str | int) or not str(seller_id).strip():
@@ -371,7 +482,7 @@ def connect(org: Organization, user: User) -> WhatnotConnection:
         "whatnot_sync",
         {"org_id": org.id, "connection_id": conn.id},
         org_id=org.id,
-        dedupe_key=f"whatnot_sync:{org.id}",
+        dedupe_key=f"whatnot_sync:{org.id}:{conn.id}",
     )
     return conn
 
@@ -391,13 +502,17 @@ def disconnect(org: Organization, user: User) -> None:
     )
 
 
-def check(org_id: int) -> WhatnotConnection | None:
-    """Call Whatnot once and record whether it worked."""
-    conn = active(org_id)
+def check(org_id: int, connection_id: int | None = None) -> WhatnotConnection | None:
+    """Call Whatnot once with this account's token (none named: the shop's first) and
+    record whether it worked."""
+    conn = of_id(org_id, connection_id)
     if conn is None:
         return None
     try:
-        who = _who(org_id)
+        who = _who(org_id, conn)
+    except TokenMissing:
+        note_problem(conn, code=TOKEN_MISSING)
+        return conn
     except NotConfigured:
         raise
     except WhatnotError as e:
@@ -422,23 +537,50 @@ def webhook_url() -> str | None:
     return f"{base.rstrip('/')}/api/webhooks/whatnot" if base else None
 
 
+def _first_id(org_id: int):
+    """The shop's first account's id, as a SQL value."""
+    return (
+        select(db.func.min(WhatnotConnection.id))
+        .where(WhatnotConnection.organization_id == org_id)
+        .scalar_subquery()
+    )
+
+
 def sync_state(org_id: int, resource: str, connection_id: int | None = None) -> WhatnotSyncState:
-    """The shop's bookkeeping row for one kind of reading, made on first use, and stamped
-    with the account doing the reading when the caller knows it. Still one row per shop and
-    kind (an older release relies on it) until a shop can have a second account."""
+    """One account's bookkeeping row for one kind of reading, made on first use. Every
+    account keeps its own (a second account's reads say nothing about the first's). No
+    account named means the shop's first: the shop-wide bookkeeping (`buyers:names`) lives
+    there, and so does a one-account shop's. A row an older release wrote with no account
+    becomes this account's."""
+    cid = connection_id if connection_id is not None else _first_id(org_id)
     row = db.session.scalar(
-        select(WhatnotSyncState).where(
-            WhatnotSyncState.organization_id == org_id, WhatnotSyncState.resource == resource
+        select(WhatnotSyncState)
+        .where(
+            WhatnotSyncState.organization_id == org_id,
+            WhatnotSyncState.resource == resource,
+            or_(
+                WhatnotSyncState.connection_id == cid,
+                # One an older release wrote with no account: the shop's first account's
+                # (and a shop with no account yet keeps its own rows that way: NULL = NULL).
+                WhatnotSyncState.connection_id.is_(None)
+                & _first_id(org_id).is_not_distinct_from(cid),
+            ),
         )
+        .order_by(WhatnotSyncState.connection_id.nulls_last(), WhatnotSyncState.id)
+        .limit(1)
     )
     if row is None:
+        if connection_id is None:
+            connection_id = db.session.scalar(select(cid))
         row = WhatnotSyncState(
             organization_id=org_id, resource=resource, connection_id=connection_id
         )
         db.session.add(row)
         db.session.flush()
-    elif row.connection_id is None and connection_id is not None:
-        row.connection_id = connection_id
+    elif row.connection_id is None:
+        row.connection_id = (
+            connection_id if connection_id is not None else db.session.scalar(select(cid))
+        )
     return row
 
 

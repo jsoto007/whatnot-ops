@@ -71,11 +71,12 @@ def check():
     if conn is not None and conn.problem is None:
         # And a read right away (the show list when due, a live show's orders), rather than
         # at the next timer: what a person pressing "Check now" during a show wants.
+        # Keyed like the timer's own (`sync.schedule_all`): one read of the account queued.
         jobs.enqueue(
             "whatnot_sync",
-            {"org_id": g.u.organization_id},
+            {"org_id": g.u.organization_id, "connection_id": conn.id},
             org_id=g.u.organization_id,
-            dedupe_key=f"whatnot_sync:{g.u.organization_id}",
+            dedupe_key=f"whatnot_sync:{g.u.organization_id}:{conn.id}",
         )
     db.session.commit()
     return jsonify(connection.status(g.u.organization_id))
@@ -164,10 +165,11 @@ def ledger():
 def read_ledger():
     """Ask Whatnot for the ledger now (it builds the file in the background)."""
     org_id = g.u.organization_id
-    if connection.active(org_id) is None:
+    conn = connection.active(org_id)
+    if conn is None:
         return jsonify({"error": "Connect the shop to Whatnot first."}), 409
     ratelimit.per_org("whatnot-ledger", org_id, LEDGER_READS_PER_HOUR, 3600)
-    results.schedule_ledger(org_id, user_id=g.u.id)
+    results.schedule_ledger(org_id, conn.id, user_id=g.u.id)
     db.session.commit()
     return jsonify({"connected": True, **dashboard.whatnot_ledger(org_id)})
 
@@ -186,10 +188,11 @@ def catalog_page():
 @require("inventory.write")
 def catalog_read():
     """Read the catalog from Whatnot now (queued; the page asks again shortly)."""
-    if connection.active(g.u.organization_id) is None:
+    conn = connection.active(g.u.organization_id)
+    if conn is None:
         return jsonify({"error": "Connect the shop to Whatnot first."}), 409
     ratelimit.per_org("whatnot-catalog", g.u.organization_id, CATALOG_READS_PER_HOUR, 3600)
-    catalog.schedule(g.u.organization_id)
+    catalog.schedule(g.u.organization_id, conn.id)
     db.session.commit()
     return jsonify(catalog.listings(g.u.organization_id))
 

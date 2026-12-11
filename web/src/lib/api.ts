@@ -687,7 +687,7 @@ export interface NavCounts {
 
 // ---------- Whatnot Seller API connection ----------
 /** Why calls to Whatnot are failing, as a code the page turns into words (labels.ts). */
-export type WhatnotProblem = 'token_rejected' | 'no_permission' | 'wrong_account' | 'unreachable'
+export type WhatnotProblem = 'token_rejected' | 'no_permission' | 'wrong_account' | 'unreachable' | 'token_missing'
 export interface WhatnotStatus {
   /** The server has an access token at all (the developer sets it; it is never shown). */
   configured: boolean

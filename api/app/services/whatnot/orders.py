@@ -77,9 +77,9 @@ def whatnot_show_of(show: Show) -> WhatnotShow | None:
     return db.session.get(WhatnotShow, show.whatnot_show_id) if show.whatnot_show_id else None
 
 
-# The token no longer reads the shop's orders (or reads another seller's): a person has to
-# act before any arrive.
-BLIND = ("token_rejected", "no_permission", "wrong_account")
+# The token no longer reads the account's orders (or reads another seller's, or the server
+# has none for it): a person has to act before any arrive.
+BLIND = ("token_rejected", "no_permission", "wrong_account", "token_missing")
 
 
 def decides(show: Show) -> bool:
@@ -94,11 +94,15 @@ def decides(show: Show) -> bool:
     False in every other case, where the stream's decline closes the sale as it always did:
     "Compare only", a recording not matched yet, a token Whatnot rejects, orders with no
     buyer to speak of (`apply` refuses those, so no order would ever close the sale)."""
-    conn = connection.active(show.organization_id)
+    ws = whatnot_show_of(show)
+    if ws is None:
+        return False
+    # The show's own account: with two, one may apply as orders arrive and the other only
+    # compare, and only the account the show is on says which.
+    conn = connection.of_id(show.organization_id, ws.connection_id)
     if conn is None or conn.orders_mode != "auto" or conn.problem in BLIND:
         return False
-    ws = whatnot_show_of(show)
-    if ws is None or sync.history(conn, ws):
+    if sync.history(conn, ws):
         return False
     return not blind(ws)
 
@@ -1521,16 +1525,19 @@ def apply_show_job(payload: dict) -> None:
     """ "auto" mode: apply a show's orders after they changed. Skipped quietly when the
     mode was switched back, the show has no place in the app yet, or orders lack buyers."""
     org_id = payload["org_id"]
-    conn = connection.active(org_id)
-    if conn is None or conn.orders_mode != "auto":
-        return
     ws = db.session.scalar(
         select(WhatnotShow).where(
             WhatnotShow.organization_id == org_id,
             WhatnotShow.whatnot_id == payload["whatnot_show_id"],
         )
     )
-    if ws is None or sync.history(conn, ws):
+    if ws is None:
+        return
+    # The mode of the account the show is on: another account's "auto" applies nothing here.
+    conn = connection.of_id(org_id, ws.connection_id)
+    if conn is None or conn.orders_mode != "auto":
+        return
+    if sync.history(conn, ws):
         return  # over before the shop connected: a person may apply it, nothing else does
     whatnot_show_id = payload["whatnot_show_id"]
     for attempt in range(3):
