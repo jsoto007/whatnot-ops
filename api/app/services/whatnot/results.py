@@ -140,7 +140,8 @@ def show_results_job(payload: dict) -> None:
     """Ask for a show's results; while Whatnot is still working them out, ask again later
     (a few times: after that the timer picks it up for a week)."""
     org_id, tries = payload["org_id"], int(payload.get("tries") or 0)
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
     ws = sync._show_row(org_id, payload.get("whatnot_show_id"))
     if ws is None:
@@ -149,7 +150,12 @@ def show_results_job(payload: dict) -> None:
     if refresh and sync.on_air_now(org_id):
         return
     status = sync._run(
-        org_id, "analytics", lambda: read_results(org_id, client_for(org_id), ws), flag=False
+        org_id,
+        "analytics",
+        # The client is made inside the read, as before: a missing token is this read's error.
+        lambda: read_results(org_id, client_for(conn), ws),
+        flag=False,
+        connection_id=conn.id,
     )
     db.session.commit()
     if refresh or status in (None, *FINAL) or tries + 1 >= RESULTS_TRIES or jobs.inline():
@@ -334,7 +340,9 @@ def _lines_held(org_id: int) -> int:
     )
 
 
-def store(org_id: int, rows, report_id: int | None = None) -> dict:
+def store(
+    org_id: int, rows, report_id: int | None = None, connection_id: int | None = None
+) -> dict:
     """Insert or refresh ledger lines by Whatnot's transaction id, 500 at a time (`rows`
     may be a generator, with None for a line left out). Returns how many lines were
     stored, were new to the app, were left out (no readable id or amount), and repeated a
@@ -358,7 +366,8 @@ def store(org_id: int, rows, report_id: int | None = None) -> dict:
         if not batch:
             return
         stmt = insert(WhatnotLedgerEntry).values(batch)
-        keep = ("organization_id", "ledger_transaction_id", "imported_at")
+        # A line keeps the account it was first read with.
+        keep = ("organization_id", "ledger_transaction_id", "imported_at", "connection_id")
         got = db.session.execute(
             stmt.on_conflict_do_update(
                 constraint="uq_whatnot_ledger_org_txn",
@@ -385,7 +394,15 @@ def store(org_id: int, rows, report_id: int | None = None) -> dict:
             continue
         seen.add(row["ledger_transaction_id"])
         out["stored"] += 1
-        batch.append({**row, "organization_id": org_id, "report_id": report_id, "imported_at": now})
+        batch.append(
+            {
+                **row,
+                "organization_id": org_id,
+                "report_id": report_id,
+                "imported_at": now,
+                "connection_id": connection_id,
+            }
+        )
         if len(batch) >= 500:
             flush()
     flush()
@@ -476,6 +493,7 @@ def request(org_id: int, client: WhatnotClient, *, user=None) -> WhatnotReport:
             period_start=start,
             period_end=end,
             requested_by_id=user.id if user is not None else None,
+            connection_id=client.connection_id,
         )
         .on_conflict_do_nothing(constraint="uq_whatnot_reports_org_id")
     )
@@ -511,7 +529,12 @@ def check(org_id: int, client: WhatnotClient) -> dict:
         try:
             raw = shipping._fetch(url, max_bytes=MAX_REPORT_BYTES)
             with db.session.begin_nested():  # a file that turns out unreadable stores nothing
-                got = store(org_id, lines(raw.decode("utf-8-sig", "replace")), run.id)
+                got = store(
+                    org_id,
+                    lines(raw.decode("utf-8-sig", "replace")),
+                    run.id,
+                    client.connection_id,
+                )
         except (shipping.ShippingError, LedgerError, csv.Error, ValueError):
             # Not the file we know, or one the CSV reader cannot get through: settled as
             # unreadable so it is neither half-stored nor downloaded again on every tick.
@@ -545,9 +568,10 @@ def ledger_job(payload: dict) -> None:
     """Ask for the ledger when it is time, import what is ready, and come back while
     Whatnot is still building a file."""
     org_id, tries = payload["org_id"], int(payload.get("tries") or 0)
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
-    client = client_for(org_id)
+    client = client_for(conn)
 
     def run():
         if tries == 0 and not open_runs(org_id):
@@ -555,7 +579,7 @@ def ledger_job(payload: dict) -> None:
             db.session.commit()
         return check(org_id, client)
 
-    result = sync._run(org_id, "ledger", run, flag=False)
+    result = sync._run(org_id, "ledger", run, flag=False, connection_id=client.connection_id)
     db.session.commit()
     if result and result["waiting"] and tries + 1 < LEDGER_TRIES and not jobs.inline():
         schedule_ledger(org_id, tries=tries + 1, delay_s=LEDGER_EVERY_S)

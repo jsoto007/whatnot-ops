@@ -41,19 +41,27 @@ def _count(key: str) -> int:
         return conn.execute(stmt).scalar_one()
 
 
+def budget_key(conn) -> str:
+    """Whatnot's limit is per seller: one budget per account, whichever shop or process
+    calls. A shop id (no account known yet: the first "who are you" at Connect) has its own."""
+    if isinstance(conn, int):
+        return f"whatnot-out:org:{conn}"
+    return f"whatnot-out:seller:{conn.seller_id}"
+
+
 def acquire(
-    org_id: int,
+    key: str,
     *,
     per_second: int = PER_SECOND,
     sleep: Callable[[float], None] = time.sleep,
     max_wait: float = MAX_WAIT_SECONDS,
 ) -> None:
-    """Return when this process may send one request for the shop; wait if it must."""
-    key = f"whatnot-out:org:{org_id}"
+    """Return when this process may send one request on this budget (`budget_key`);
+    wait if it must."""
     waited = 0.0
     while _count(key) > per_second:
         if waited >= max_wait:
-            raise Busy("the shop's Whatnot request budget stayed full")
+            raise Busy("the account's Whatnot request budget stayed full")
         # To the start of the next second, plus a little so waiters do not all wake at once.
         delay = 1.0 - (time.time() % 1.0) + random.uniform(0.01, 0.08)
         sleep(delay)

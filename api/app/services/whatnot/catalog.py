@@ -101,7 +101,14 @@ def _quantity(variant: dict) -> int | None:
 # ---------- the mirror ----------
 
 
-def store_product(org_id: int, product: dict, variants: list[dict], *, now: datetime) -> int:
+def store_product(
+    org_id: int,
+    product: dict,
+    variants: list[dict],
+    *,
+    now: datetime,
+    connection_id: int | None = None,
+) -> int:
     """Keep one product's variants as Whatnot has them. Returns how many were stored. A
     variant of the product that is not in `variants` any more is marked gone."""
     product_id = _str(product.get("id"), 20)
@@ -132,7 +139,10 @@ def store_product(org_id: int, product: dict, variants: list[dict], *, now: date
         row = known.get(variant_id)
         if row is None:
             row = WhatnotVariant(
-                organization_id=org_id, whatnot_id=variant_id, product_id=product_id
+                organization_id=org_id,
+                whatnot_id=variant_id,
+                product_id=product_id,
+                connection_id=connection_id,
             )
             db.session.add(row)
         price = data.get("price") if isinstance(data.get("price"), dict) else {}
@@ -173,7 +183,7 @@ def sync_product(org_id: int, client: WhatnotClient, product_id: str) -> int:
     if not product:
         _mark_gone(org_id, product_id, now)
         return 0
-    n = store_product(org_id, product, variants, now=now)
+    n = store_product(org_id, product, variants, now=now, connection_id=client.connection_id)
     auto_link(org_id)
     return n
 
@@ -294,6 +304,7 @@ def _learn_one(org_id: int, client: WhatnotClient, product_id: str, known) -> in
                 sku_code=sku_code,
                 gone_at=now,
                 synced_at=now,
+                connection_id=client.connection_id,
             )
         )
         stored += 1
@@ -446,7 +457,9 @@ def sync_catalog(org_id: int, client: WhatnotClient) -> dict:
             # Deleted on Whatnot between the list and this call: it is simply gone.
             _mark_gone(org_id, product_id, began)
             continue
-        variants += store_product(org_id, product, found, now=began)
+        variants += store_product(
+            org_id, product, found, now=began, connection_id=client.connection_id
+        )
         products += 1
         if products % COMMIT_EVERY == 0:
             db.session.commit()
@@ -754,10 +767,11 @@ def listings(org_id: int) -> dict:
 # ---------- jobs, the timer, webhooks ----------
 
 
-def _run(org_id: int, fn):
+def _run(org_id: int, fn, connection_id: int | None = None):
     """Like sync._run, for a reading the shop can live without: a token that may not read
-    inventory is noted for the catalog page and does not flag the connection."""
-    state = connection.sync_state(org_id, RESOURCE)
+    inventory is noted for the catalog page and does not flag the connection.
+    `connection_id` (the reading client's) stamps the bookkeeping row."""
+    state = connection.sync_state(org_id, RESOURCE, connection_id)
     state.last_started_at = datetime.now(UTC)
     db.session.commit()
     answered = worked()
@@ -766,14 +780,14 @@ def _run(org_id: int, fn):
     except WhatnotError as e:
         db.session.rollback()
         if not isinstance(e, Forbidden):
-            connection.note_failure(org_id, e, RESOURCE)
-        state = connection.sync_state(org_id, RESOURCE)
+            connection.note_failure(org_id, e, RESOURCE, connection_id)
+        state = connection.sync_state(org_id, RESOURCE, connection_id)
         state.last_error = f"{type(e).__name__} {e.problem}".strip()[:240]
         db.session.commit()
         if isinstance(e, Forbidden):
             return None
         raise
-    state = connection.sync_state(org_id, RESOURCE)
+    state = connection.sync_state(org_id, RESOURCE, connection_id)
     before = state.last_error
     state.last_ok_at, state.last_error = datetime.now(UTC), None
     if isinstance(counts, dict):
@@ -786,10 +800,11 @@ def _run(org_id: int, fn):
 @jobs.handler("whatnot_sync_catalog")
 def sync_catalog_job(payload: dict) -> None:
     org_id = payload["org_id"]
-    if connection.active(org_id) is None:
+    conn = connection.for_payload(payload)
+    if conn is None:
         return
-    client = client_for(org_id)
-    _run(org_id, lambda: sync_catalog(org_id, client))
+    client = client_for(conn)
+    _run(org_id, lambda: sync_catalog(org_id, client), client.connection_id)
 
 
 def schedule(org_id: int) -> None:
@@ -825,6 +840,6 @@ def _on_product(event) -> None:
         return
     org_id = event.organization_id
     try:
-        sync_product(org_id, client_for(org_id), str(product_id))
+        sync_product(org_id, client_for(connection.of_row(event)), str(product_id))
     except Forbidden:
         return  # the token may not read inventory: the catalog page says so

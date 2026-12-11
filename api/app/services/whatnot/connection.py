@@ -3,6 +3,13 @@
 The access token is the server's (`WHATNOT_API_TOKEN`, environment only). Connecting asks
 Whatnot who that token belongs to and remembers the answer for the shop: from then on
 webhooks for that seller reach this shop and the syncs run. Nothing here stores the token.
+
+A shop is heading for several Whatnot accounts (one `WhatnotConnection` row each; see
+claude-reports/Whatnot-Multi-Account). Until the second one may connect, every shop has at
+most one row, but code already asks for "the account of this row / this job" (`of_row`,
+`for_payload`, `all_active`) rather than "the shop's", and every row read from Whatnot
+carries the `connection_id` it was read with (`adopt_orphans` fills in what an older release
+wrote without it).
 """
 
 import logging
@@ -10,6 +17,7 @@ from datetime import UTC, datetime
 
 from flask import current_app
 from sqlalchemy import select, update
+from sqlalchemy import text as sql
 from sqlalchemy.dialects.postgresql import insert
 
 from ...db import db
@@ -23,7 +31,7 @@ from .client import (
     WhatnotError,
     make_client,
 )
-from .throttle import acquire
+from .throttle import acquire, budget_key
 
 log = logging.getLogger(__name__)
 
@@ -41,14 +49,115 @@ def webhooks_configured() -> bool:
 
 
 def get(org_id: int) -> WhatnotConnection | None:
+    """The shop's first account, connected or not (the oldest row)."""
     return db.session.scalar(
-        select(WhatnotConnection).where(WhatnotConnection.organization_id == org_id)
+        select(WhatnotConnection)
+        .where(WhatnotConnection.organization_id == org_id)
+        .order_by(WhatnotConnection.id)
+        .limit(1)
     )
 
 
 def active(org_id: int) -> WhatnotConnection | None:
+    """The shop's first connected account. Only where a shop-wide answer is meant ("is
+    any account connected?") or as the fallback for a row or job that names none."""
+    return db.session.scalar(
+        select(WhatnotConnection)
+        .where(
+            WhatnotConnection.organization_id == org_id,
+            WhatnotConnection.disconnected_at.is_(None),
+        )
+        .order_by(WhatnotConnection.id)
+        .limit(1)
+    )
+
+
+def all_active(org_id: int) -> list[WhatnotConnection]:
+    """Every connected account of the shop, oldest first."""
+    return list(
+        db.session.scalars(
+            select(WhatnotConnection)
+            .where(
+                WhatnotConnection.organization_id == org_id,
+                WhatnotConnection.disconnected_at.is_(None),
+            )
+            .order_by(WhatnotConnection.id)
+        )
+    )
+
+
+def of_id(org_id: int, connection_id: int | None) -> WhatnotConnection | None:
+    """The connected account `connection_id` of this shop; with no id (a row or job from
+    before accounts were recorded), the shop's first. Never another account in place of a
+    named one that is disconnected or belongs elsewhere: its token would read the other
+    seller's objects as missing."""
+    if connection_id is None:
+        return active(org_id)
+    # Read afresh, as `active` always did: a job wants the row as it is now (its
+    # `last_event_at`, whether it was disconnected meanwhile).
+    conn = db.session.get(WhatnotConnection, connection_id, populate_existing=True)
+    if conn is None or conn.organization_id != org_id or not conn.active:
+        return None
+    return conn
+
+
+def of_row(row) -> WhatnotConnection | None:
+    """The account a stored row (a Whatnot show, order, shipment, event…) was read with."""
+    return of_id(row.organization_id, row.connection_id)
+
+
+def for_payload(payload: dict) -> WhatnotConnection | None:
+    """The account a job is for: its `connection_id`, or the shop's first for a job queued
+    before jobs named one."""
+    return of_id(payload["org_id"], payload.get("connection_id"))
+
+
+# Each table a token reads into, and which of its rows were read with one (scraper
+# shipments were not). One statement: it runs at every timer pass. It takes only rows nobody
+# holds (SKIP LOCKED): it never waits on a row, so it can never be half of a deadlock with a
+# read in progress; a held row is given its account at a later sweep.
+_ADOPTED = (
+    ("whatnot_shows", ""),
+    ("whatnot_orders", ""),
+    ("whatnot_shipments", " AND whatnot_id IS NOT NULL"),
+    ("whatnot_variants", ""),
+    ("whatnot_reports", ""),
+    ("whatnot_ledger", ""),
+    ("whatnot_sync_state", ""),
+    ("whatnot_events", ""),
+)
+_ADOPT_SQL = sql(
+    "WITH "
+    + ", ".join(
+        f"a{i} AS (UPDATE {table} SET connection_id = :cid WHERE id IN ("  # noqa: S608 - fixed names
+        f"SELECT id FROM {table} WHERE organization_id = :org AND connection_id IS NULL{extra} "
+        "FOR UPDATE SKIP LOCKED) RETURNING 1)"
+        for i, (table, extra) in enumerate(_ADOPTED)
+    )
+    + " SELECT "
+    + " + ".join(f"(SELECT count(*) FROM a{i})" for i in range(len(_ADOPTED)))
+)
+
+
+ADOPT_LOCK_TIMEOUT = "2s"
+
+
+def adopt_orphans(org_id: int) -> int:
+    """Give rows an older release stored with no account to the shop's first account (while
+    a shop can have only one, that is the account that read them). Raw SQL: it leaves
+    `whatnot_shipments.updated_at` alone. Returns how many rows it gave.
+
+    Its own short transaction, so nothing of the caller's is rolled back with it. Rows someone
+    holds (during a deploy the old worker may hold one) are skipped, never waited on, and
+    given their account at a later sweep. `ADOPT_LOCK_TIMEOUT` bounds the one wait left, for a
+    table lock (a migration running); it raises then, and the caller goes on without it."""
     conn = get(org_id)
-    return conn if conn is not None and conn.active else None
+    if conn is None:
+        return 0
+    cid = conn.id
+    with db.engine.begin() as c:
+        c.execute(sql(f"SET LOCAL lock_timeout = '{ADOPT_LOCK_TIMEOUT}'"))
+        return c.execute(_ADOPT_SQL, {"cid": cid, "org": org_id}).scalar_one()
 
 
 def by_seller(seller_id: str) -> WhatnotConnection | None:
@@ -106,7 +215,9 @@ def note_problem(
         conn.problem, conn.problem_at = code, now
 
 
-def note_failure(org_id: int, e: WhatnotError, resource: str | None = None) -> None:
+def note_failure(
+    org_id: int, e: WhatnotError, resource: str | None = None, connection_id: int | None = None
+) -> None:
     """A sync hit an error that people must act on (a rejected token, a missing
     permission): remember it so every page can say so. Its own small transaction, because
     the caller is about to roll its work back. `resource` (a kind of reading, as in
@@ -126,9 +237,22 @@ def note_failure(org_id: int, e: WhatnotError, resource: str | None = None) -> N
             why = f"{type(e).__name__} {e.problem}".strip()[:240]
             c.execute(
                 insert(WhatnotSyncState)
-                .values(organization_id=org_id, resource=resource, last_error=why)
+                .values(
+                    organization_id=org_id,
+                    resource=resource,
+                    last_error=why,
+                    connection_id=connection_id,
+                )
                 .on_conflict_do_update(
-                    constraint="uq_whatnot_sync_org_resource", set_={"last_error": why}
+                    # The one-row-per-shop key stays until the contract revision (an older
+                    # release still names it).
+                    constraint="uq_whatnot_sync_org_resource",
+                    set_={
+                        "last_error": why,
+                        "connection_id": db.func.coalesce(
+                            WhatnotSyncState.connection_id, connection_id
+                        ),
+                    },
                 )
             )
 
@@ -177,7 +301,9 @@ def settle(org_id: int, resource: str, previous_error: str | None, *, worked: bo
 
 def _who(org_id: int) -> dict:
     """Ask Whatnot who the server's token belongs to."""
-    client = make_client(throttle=lambda: acquire(org_id))
+    conn = get(org_id)
+    key = budget_key(conn if conn is not None else org_id)
+    client = make_client(throttle=lambda: acquire(key))
     me = client.me()
     seller_id = me.get("id")
     if not isinstance(seller_id, str | int) or not str(seller_id).strip():
@@ -235,7 +361,10 @@ def connect(org: Organization, user: User) -> WhatnotConnection:
     from .. import jobs
 
     jobs.enqueue(
-        "whatnot_sync", {"org_id": org.id}, org_id=org.id, dedupe_key=f"whatnot_sync:{org.id}"
+        "whatnot_sync",
+        {"org_id": org.id, "connection_id": conn.id},
+        org_id=org.id,
+        dedupe_key=f"whatnot_sync:{org.id}",
     )
     return conn
 
@@ -286,17 +415,23 @@ def webhook_url() -> str | None:
     return f"{base.rstrip('/')}/api/webhooks/whatnot" if base else None
 
 
-def sync_state(org_id: int, resource: str) -> WhatnotSyncState:
-    """The shop's bookkeeping row for one kind of reading, made on first use."""
+def sync_state(org_id: int, resource: str, connection_id: int | None = None) -> WhatnotSyncState:
+    """The shop's bookkeeping row for one kind of reading, made on first use, and stamped
+    with the account doing the reading when the caller knows it. Still one row per shop and
+    kind (an older release relies on it) until a shop can have a second account."""
     row = db.session.scalar(
         select(WhatnotSyncState).where(
             WhatnotSyncState.organization_id == org_id, WhatnotSyncState.resource == resource
         )
     )
     if row is None:
-        row = WhatnotSyncState(organization_id=org_id, resource=resource)
+        row = WhatnotSyncState(
+            organization_id=org_id, resource=resource, connection_id=connection_id
+        )
         db.session.add(row)
         db.session.flush()
+    elif row.connection_id is None and connection_id is not None:
+        row.connection_id = connection_id
     return row
 
 

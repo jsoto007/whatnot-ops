@@ -39,10 +39,19 @@ class WhatnotShipment(db.Model):
             unique=True,
             postgresql_where=text("whatnot_id IS NOT NULL"),
         ),
+        Index(
+            "ix_whatnot_shipments_conn_status",
+            "connection_id",
+            "status",
+            postgresql_where=text("whatnot_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    # The Whatnot account (seller) this row was read with; NULL only for a row an older
+    # release wrote, which `connection.adopt_orphans` gives to the shop's first account.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("whatnot_connections.id"))
     # The show whose date the order date falls on; null when no single show matches.
     show_id: Mapped[int | None] = mapped_column(ForeignKey("shows.id"))
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"))

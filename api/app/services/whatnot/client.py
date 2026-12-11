@@ -1,7 +1,9 @@
 """The one place that talks to Whatnot's Seller API (REST v2).
 
-Everything else calls `client_for(org_id)` and the typed helpers below. The token comes
-from the environment (`WHATNOT_API_TOKEN`) and is never logged, stored or put in an error.
+Everything else calls `client_for(conn)` (the Whatnot account, a `WhatnotConnection` row)
+and the typed helpers below. A client knows which account it reads (`connection_id`):
+a row stored from what it read is stamped with it. The token comes from the environment
+(`WHATNOT_API_TOKEN`) and is never logged, stored or put in an error.
 
 What the client takes care of:
   * pacing: Whatnot allows 10 requests a second per seller; `throttle` (shared across the
@@ -233,6 +235,7 @@ class WhatnotClient:
         sleep: Callable[[float], None] = time.sleep,
         base_url: str = BASE_URL,
         max_attempts: int = MAX_ATTEMPTS,
+        connection_id: int | None = None,
     ):
         if not token:
             raise NotConfigured()
@@ -243,6 +246,9 @@ class WhatnotClient:
         self._base = base_url.rstrip("/")
         self._max_attempts = max_attempts
         self.calls = 0  # attempts sent, for the sync's own bookkeeping
+        # The Whatnot account (connection row) this client reads; what it read is stamped
+        # with it. None only for a client made before there is one (`connection._who`).
+        self.connection_id = connection_id
 
     def __repr__(self) -> str:  # never the token
         return f"<WhatnotClient {self._base}>"
@@ -404,16 +410,29 @@ class WhatnotClient:
         return self.get(f"/reports/{report_id}") or {}
 
 
-def client_for(org_id: int) -> WhatnotClient:
-    """The shop's client, or NotConnected / NotConfigured. Paced by the shared limiter."""
+def client_for(conn) -> WhatnotClient:
+    """The client of one Whatnot account (a `WhatnotConnection`), or NotConnected /
+    NotConfigured. Paced by that seller's shared budget. Take the account from the row being
+    read (`connection.of_row`), the job's payload (`connection.for_payload`) or the loop over
+    the shop's accounts, never "the shop's": with several accounts the wrong token reads the
+    other seller's object as missing.
+
+    A shop id is still accepted, for a shop with one account and for tests: it means that
+    shop's first active account (`connection.active`)."""
     from . import connection, throttle
 
-    if connection.active(org_id) is None:
+    if isinstance(conn, int):
+        conn = connection.active(conn)
+    if conn is None or not conn.active:
         raise NotConnected()
-    return make_client(throttle=lambda: throttle.acquire(org_id))
+    # Worked out once: a row read after a commit would cost a query per request.
+    key = throttle.budget_key(conn)
+    return make_client(throttle=lambda: throttle.acquire(key), connection_id=conn.id)
 
 
-def make_client(*, throttle: Callable[[], None] | None = None) -> WhatnotClient:
+def make_client(
+    *, throttle: Callable[[], None] | None = None, connection_id: int | None = None
+) -> WhatnotClient:
     """A client on the server's token. In tests there is no way to the real API: a test
     installs a fake transport (`app.config["WHATNOT_TRANSPORT"]`) or the call fails."""
     from flask import current_app
@@ -429,4 +448,6 @@ def make_client(*, throttle: Callable[[], None] | None = None) -> WhatnotClient:
         if "WHATNOT_SLEEP" in current_app.config
         else {}
     )
-    return WhatnotClient(token, transport=transport, throttle=throttle, **kw)
+    return WhatnotClient(
+        token, transport=transport, throttle=throttle, connection_id=connection_id, **kw
+    )

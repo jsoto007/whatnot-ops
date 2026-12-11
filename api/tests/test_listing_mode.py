@@ -388,10 +388,10 @@ def test_one_listing_that_cannot_be_stored_stops_neither_the_others_nor_the_orde
     bought(s, s["live"], "made_up_nia", bad, minutes=15)  # the latest: asked for first
     real = listings.store_product
 
-    def store(org_id, product, variants, *, now):
+    def store(org_id, product, variants, **kw):
         if product.get("title") == "Bad drop":
             raise ValueError("a listing the app cannot store")
-        return real(org_id, product, variants, now=now)
+        return real(org_id, product, variants, **kw)
 
     monkeypatch.setattr(listings, "store_product", store)
     read_show(app, s, s["live"])

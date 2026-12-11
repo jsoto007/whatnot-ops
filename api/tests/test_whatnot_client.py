@@ -263,9 +263,10 @@ def test_the_shared_budget_makes_the_ninth_request_in_a_second_wait(app, monkeyp
     monkeypatch.setattr(throttle, "_count", lambda key: next(counts))
     sleeps = []
     with app.app_context():
-        throttle.acquire(7, sleep=sleeps.append)  # 1st of the second: straight through
-        throttle.acquire(7, sleep=sleeps.append)  # 8th: still fine
-        throttle.acquire(7, sleep=sleeps.append)  # 9th and 10th: wait for the next second
+        key = "whatnot-out:seller:7"
+        throttle.acquire(key, sleep=sleeps.append)  # 1st of the second: straight through
+        throttle.acquire(key, sleep=sleeps.append)  # 8th: still fine
+        throttle.acquire(key, sleep=sleeps.append)  # 9th and 10th: wait for the next second
     assert len(sleeps) == 2 and all(0.75 < s < 0.85 for s in sleeps)
 
 
@@ -273,8 +274,10 @@ def test_the_shared_budget_counts_in_postgres_and_gives_up_in_words(app):
     from app.services.whatnot import throttle
 
     with app.app_context():
-        assert throttle._count("whatnot-out:org:99") >= 1
+        key = throttle.budget_key(99)  # a shop with no account yet: its own budget
+        assert key == "whatnot-out:org:99"
+        assert throttle._count(key) >= 1
         waits = []
         with pytest.raises(Busy):
-            throttle.acquire(99, per_second=0, sleep=waits.append, max_wait=0.5)
+            throttle.acquire(key, per_second=0, sleep=waits.append, max_wait=0.5)
         assert waits  # it waited before giving up
