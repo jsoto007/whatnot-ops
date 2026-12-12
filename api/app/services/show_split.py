@@ -140,13 +140,20 @@ def route(own: Show | None, parts: list[Show], at: datetime) -> Show | None:
 
 
 def current(org_id: int, key: str) -> Show | None:
-    """The show the laptop is recording now under `key`: its last part, else its own."""
+    """The show the laptop is recording now under `key`: its last part, else its own; for a
+    laptop that joined another laptop's show (services/joins.py), that show's."""
     parts = parts_of(org_id, key)
     if parts:
         return parts[-1]
-    return db.session.scalar(
+    own = db.session.scalar(
         select(Show).where(Show.organization_id == org_id, Show.show_key == key)
     )
+    if own is not None:
+        return own
+    from . import joins
+
+    host = joins.joined(org_id, key)
+    return current(org_id, host.show_key) if host is not None else None
 
 
 def laptop_key(show: Show) -> str:

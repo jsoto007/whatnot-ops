@@ -343,6 +343,54 @@ class ChatMessage(db.Model):
     show: Mapped[Show] = relationship(back_populates="messages")
 
 
+class RecordingJoin(db.Model):
+    """A second laptop that started recording a show another laptop was already recording
+    (both pages name the same Whatnot stream): its key uploads into that show, so one show
+    holds both laptops' chat (services/joins.py). Never deleted on its own: it goes with the
+    show."""
+
+    __tablename__ = "recording_joins"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "show_key", name="uq_recording_joins_org_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    show_key: Mapped[str] = mapped_column(String(64), nullable=False)  # the joining laptop's
+    show_id: Mapped[int] = mapped_column(
+        ForeignKey("shows.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class ChatCopy(db.Model):
+    """A line a second laptop also captured, kept as a copy of the line already stored
+    instead of a second line (services/joins.py): the chat, the parser and the counts see it
+    once. At most one copy per laptop per line; `client_id` makes a re-sent copy a no-op."""
+
+    __tablename__ = "chat_copies"
+    __table_args__ = (
+        UniqueConstraint("message_id", "device_id", name="uq_chat_copies_message_device"),
+        Index("ix_chat_copies_device_client", "device_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[int] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    client_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
 class RateLimit(db.Model):
     """Fixed-window attempt counters (services/ratelimit.py). Shared by every gunicorn
     worker because it lives in Postgres; rows older than a day are pruned."""
