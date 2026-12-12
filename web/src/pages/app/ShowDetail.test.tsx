@@ -113,7 +113,8 @@ test('Chat search asks the server once per pause in typing, and keeps the last r
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string) => {
-        if (!url.includes('/messages')) return Promise.resolve(new Response('{}', { status: 404 }))
+        // (The picks the tab marks are read once, apart: not a search.)
+        if (!url.includes('/messages') || url.includes('/messages/picks')) return Promise.resolve(new Response('{}', { status: 404 }))
         const q = new URL(url, 'http://ops.test').searchParams.get('q') ?? ''
         asked.push(q)
         if (!q) return Promise.resolve(reply([line(1, 'hello from the show')]))
@@ -158,6 +159,34 @@ test('Chat search asks the server once per pause in typing, and keeps the last r
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('the line where a winner picked a product is marked in soft green, and the others are not', async () => {
+  const line = (id: number, username: string, body: string): ChatMessage => ({ id, seq: id, username, body, rawText: `${username} ${body}`, capturedAt: '2026-10-25T01:38:05Z' })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/messages/picks')) return new Response(JSON.stringify({ messageIds: [12] }), { status: 200 })
+      if (url.includes('/messages')) return new Response(JSON.stringify({ total: 2, messages: [line(11, 'kat.c', 'A2 or B4'), line(12, 'lani808', 'b4 please')] }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter initialEntries={['/app/shows/3?tab=messages']}>
+          <Routes>
+            <Route path="/app/shows/:id" element={<ShowDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  )
+  const picked = await screen.findByTestId('picked-12')
+  expect(picked).toHaveClass('chat-line', 'picked')
+  expect(picked).toHaveTextContent('b4 please')
+  expect(screen.getByText('A2 or B4').closest('.chat-line')).not.toHaveClass('picked')
+  expect(screen.getByTestId('picked-key')).toHaveTextContent('a winner picked a product')
 })
 
 test('Parse now says so when the show is already being parsed (409)', async () => {

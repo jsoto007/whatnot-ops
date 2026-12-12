@@ -60,3 +60,20 @@ test("sales Whatnot vouches for are kept, and wins the other laptop also saw mov
   expect(screen.getByTestId('laptop-data-by-hand')).toHaveTextContent('must have its product named by hand')
   expect(box.textContent).not.toContain('already picked')
 })
+
+test('a show with nothing on it is deleted outright, once "delete" is typed', async () => {
+  const { onDone } = dialog(preview({ empty: true, messages: 0, sales: 0, standing: 0, inPackage: 0, orders: 0, reviews: 0 }))
+  expect(await screen.findByTestId('empty-show')).toHaveTextContent('This show has no chat, sales, orders or questions in Review. Deleting it takes it off the Shows list')
+  const button = screen.getByTestId('laptop-data-delete')
+  expect(button).toHaveTextContent('Delete show')
+  expect(button).toBeDisabled()
+  fireEvent.change(screen.getByTestId('laptop-data-confirm'), { target: { value: 'delete' } })
+  fireEvent.click(button)
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ showId: null })))
+})
+
+test('a show Whatnot keeps only loses its laptop data, and the button says so', async () => {
+  dialog(preview({ keptFromWhatnot: 2 }))
+  await screen.findByTestId('laptop-data-preview')
+  expect(screen.getByTestId('laptop-data-delete')).toHaveTextContent('Delete laptop data')
+})

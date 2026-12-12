@@ -26,6 +26,11 @@ still on the shelf is put back, each through the ledger. A sale already in a pac
 is on the shelf is a person's call, and the "take it out of the package" question that
 cancel opens stays in Review (without its sale).
 
+A show with no chat and no laptop sales that holds nothing else either (no sale, order or
+Review question: an empty recording, or a show made for a Whatnot show that sold nothing) is
+deleted outright. One that holds only what came from Whatnot's orders stays: deleting it
+would lose sales, and the next read of Whatnot would make it again.
+
 Refused while the laptop may still be recording (chat in the last ten minutes) and while
 the show's chat is being read. The recording's key goes into `deleted_recordings`: ingest
 drops a later upload of it, so a laptop's outbox cannot bring the chat back.
@@ -329,6 +334,25 @@ def _messages(show: Show) -> int:
     )
 
 
+def _holds_anything(show: Show) -> bool:
+    """Whether a sale, an order or a Review question is on the show."""
+    return bool(
+        db.session.scalar(
+            select(
+                exists().where(Sale.show_id == show.id)
+                | exists().where(ReviewItem.show_id == show.id)
+                | exists().where(Order.show_id == show.id)
+            )
+        )
+    )
+
+
+ONLY_WHATNOT = (
+    "Everything on this show came from Whatnot's orders, so it stays: deleting it would lose "
+    "those sales, and the next read of Whatnot would bring the show back."
+)
+
+
 def preview(show: Show) -> dict:
     """What deleting the recording's laptop data would remove, move and keep, and what
     stops it now. Changes nothing."""
@@ -378,9 +402,12 @@ def preview(show: Show) -> dict:
         or 0
     )
     blockers = _blockers(show, plan, messages)
-    if not messages and not sales:
-        blockers.append("Nothing on this show came from a laptop.")
+    empty = not messages and not sales
+    if empty and _holds_anything(show):
+        blockers.append(ONLY_WHATNOT)
     return {
+        # Nothing at all on the show: deleting it only takes it off the list.
+        "empty": empty and not blockers,
         "messages": messages,
         "sales": len(laptop_ids),
         "standing": len(closing),
@@ -426,6 +453,54 @@ def _move(sale: Sale, ev: ParsedEvent) -> None:
     )
 
 
+def _delete_empty(show: Show, *, user) -> dict:
+    """Delete a show with no chat and no laptop sales (the caller holds its row lock). Only
+    when nothing else is on it either; its key is kept, so a laptop that uploads the same
+    recording later is ignored and a made show is not made again while its Whatnot show has
+    no orders (`sync.ensure_recording`)."""
+    if _holds_anything(show):
+        raise RecordingError(ONLY_WHATNOT)
+    org_id, show_id = show.organization_id, show.id
+    for key in dict.fromkeys(k for k in (show.show_key, show.recording_key) if k):
+        db.session.execute(
+            insert(DeletedRecording)
+            .values(organization_id=org_id, show_key=key, deleted_by_id=user.id)
+            .on_conflict_do_nothing(constraint="uq_deleted_recordings_org_key")
+        )
+    db.session.execute(
+        delete(Job).where(
+            Job.kind.in_(CHAT_JOBS),
+            Job.status == JobStatus.queued,
+            Job.payload["show_id"].as_integer() == show_id,
+        )
+    )
+    details = {
+        "date": show.show_date.isoformat(),
+        "made": show.whatnot_link == "made",
+    }
+    db.session.execute(update(AiCall).where(AiCall.show_id == show_id).values(show_id=None))
+    db.session.execute(update(WhatnotLot).where(WhatnotLot.show_id == show_id).values(show_id=None))
+    db.session.execute(
+        update(WhatnotShipment).where(WhatnotShipment.show_id == show_id).values(show_id=None)
+    )
+    db.session.delete(show)  # its shelf layout and selling mode go with it
+    audit.record(
+        org_id, "show.deleted", user=user, target_type="show", target_id=show_id, details=details
+    )
+    return {
+        "showId": None,
+        "messages": 0,
+        "sales": 0,
+        "cancelled": 0,
+        "inPackage": 0,
+        "moved": 0,
+        "orders": 0,
+        "reviews": 0,
+        "kept": False,
+        **details,
+    }
+
+
 def delete_laptop_data(org_id: int, show_id: int, *, user) -> dict:
     """Delete the recording's laptop data (see the module docstring). The caller commits;
     raises RecordingError, having changed nothing, when it may not be done now."""
@@ -453,7 +528,7 @@ def delete_laptop_data(org_id: int, show_id: int, *, user) -> dict:
     if blockers:
         raise RecordingError(blockers[0])
     if not messages and not sales:
-        raise RecordingError("Nothing on this show came from a laptop.")
+        return _delete_empty(show, user=user)
 
     # Orders these sales are on now: tidied at the end (a move can empty one too).
     emptied = {s.order_id for s in sales if s.order_id is not None}

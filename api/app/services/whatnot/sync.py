@@ -538,6 +538,31 @@ def first_recordings(org_id: int, ws_ids) -> dict[int, int]:
     return out
 
 
+def _deleted_and_unsold(ws: WhatnotShow, key: str) -> bool:
+    """The owner deleted the empty show made for this Whatnot show (recordings._delete_empty)
+    and Whatnot has no order of it: it is not made again. Once an order turns up, it has to
+    live somewhere, so the show is made again."""
+    from ...models import DeletedRecording
+
+    deleted = db.session.scalar(
+        select(DeletedRecording.id).where(
+            DeletedRecording.organization_id == ws.organization_id,
+            DeletedRecording.show_key == key,
+        )
+    )
+    if deleted is None:
+        return False
+    sold = db.session.scalar(
+        select(WhatnotOrder.id)
+        .where(
+            WhatnotOrder.organization_id == ws.organization_id,
+            WhatnotOrder.whatnot_show_id == ws.whatnot_id,
+        )
+        .limit(1)
+    )
+    return sold is None
+
+
 def ensure_recording(ws: WhatnotShow) -> Show | None:
     """The app's show for a Whatnot show: its recording, or (when nobody recorded it and it
     has been live long enough that a late laptop would have appeared) one made for it, so
@@ -556,6 +581,8 @@ def ensure_recording(ws: WhatnotShow) -> Show | None:
     if ws.status != "ended" and datetime.now(UTC) - live_since < UNRECORDED_GRACE:
         return None
     key = f"wn:{ws.whatnot_id}"[:64]
+    if _deleted_and_unsold(ws, key):
+        return None
     made = db.session.execute(
         insert(Show)
         .values(

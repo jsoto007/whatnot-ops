@@ -320,6 +320,7 @@ def _roles(m: ChatMessage, named: _Named, buyers: dict, host: str) -> list[tuple
 
 def _line(m: ChatMessage, role: str, *, after: bool, names_lot: bool) -> dict:
     return {
+        "id": m.id,
         "seq": m.seq,
         "username": m.username,
         "body": m.body,
