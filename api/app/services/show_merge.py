@@ -46,6 +46,7 @@ from ..models import (
     ChatMessage,
     Order,
     ParsedEvent,
+    RecordingJoin,
     ReviewItem,
     Sale,
     Show,
@@ -284,7 +285,7 @@ def _fold(keeper: Show, gone: Show) -> tuple[int, int]:
         target.show_id = keeper.id  # the buyer's other Order is gone before this one moves
         touched.add(target.id)
     db.session.flush()
-    for model in (Sale, ReviewItem, WhatnotLot, WhatnotShipment, AiCall):
+    for model in (Sale, ReviewItem, WhatnotLot, WhatnotShipment, AiCall, RecordingJoin):
         db.session.execute(update(model).where(model.show_id == gone.id).values(show_id=keeper.id))
     _carry_settings(keeper, gone, mode_before)
     db.session.flush()

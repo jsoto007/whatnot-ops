@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from ..db import db
 from ..models import ChatMessage, Device, Show, WhatnotConnection
-from . import show_split, text
+from . import joins, show_split, text
 from .showdate import show_date
 
 SCHEMA_PATH = Path(__file__).resolve().parents[3] / "shared" / "chat-event-batch.schema.json"
@@ -200,15 +200,21 @@ def ingest(device: Device, payload: dict) -> IngestResult:
     if was_deleted(device.organization_id, key):
         return dropped
     moved_on = "movedOnAt" in batch["show"]
+    url = text.whatnot_url(batch["show"].get("url"))
+    # A second laptop on a show another laptop is recording now joins that show
+    # (services/joins.py): its lines go there, under that show's own key.
+    host = joins.joined(device.organization_id, key)
+    if host is None and batch["rows"]:
+        host = joins.try_join(device.organization_id, device.id, key, url)
+    if host is not None and was_deleted(device.organization_id, host.show_key):
+        db.session.rollback()
+        return dropped
     if not batch["rows"]:
-        return _moved_on_report(device.organization_id, key)
-    show = get_or_create_show(
-        device.organization_id,
-        key,
-        started_at,
-        text.whatnot_url(batch["show"].get("url")),
-        channel,
-    )
+        return _moved_on_report(device.organization_id, host.show_key if host else key)
+    if host is not None:
+        show, key = host, host.show_key
+    else:
+        show = get_or_create_show(device.organization_id, key, started_at, url, channel)
     db.session.execute(select(Show.id).where(Show.id == show.id).with_for_update(key_share=True))
     if was_deleted(device.organization_id, key):
         db.session.rollback()  # a show row made just now for it is not kept
@@ -257,8 +263,15 @@ def ingest(device: Device, payload: dict) -> IngestResult:
             return dropped
     else:
         routed = {show.id: values}
+    # A line another laptop already stored (both recorded the show) is kept as its copy,
+    # not stored twice (services/joins.py).
+    family_ids = [s.id for s in family]
+    for target_id in list(routed):
+        routed[target_id], _ = joins.drop_copies(family_ids, device.id, routed[target_id])
     accepted = 0
     for rows in routed.values():
+        if not rows:
+            continue
         # Rows re-sent after a lost reply hit the unique (show, client_id) and are skipped;
         # RETURNING yields only the rows actually inserted, so `accepted` is exact.
         stmt = (

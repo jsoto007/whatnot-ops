@@ -461,7 +461,10 @@ def _delete_empty(show: Show, *, user) -> dict:
     if _holds_anything(show):
         raise RecordingError(ONLY_WHATNOT)
     org_id, show_id = show.organization_id, show.id
-    for key in dict.fromkeys(k for k in (show.show_key, show.recording_key) if k):
+    from . import joins
+
+    joined = joins.keys_of(show)  # every laptop that joined it (services/joins.py)
+    for key in dict.fromkeys(k for k in (show.show_key, show.recording_key, *joined) if k):
         db.session.execute(
             insert(DeletedRecording)
             .values(organization_id=org_id, show_key=key, deleted_by_id=user.id)
@@ -617,7 +620,11 @@ def delete_laptop_data(org_id: int, show_id: int, *, user) -> dict:
     )
     # The laptop's own key too, for a part of a recording split in two shows: its later
     # uploads (under that key) are dropped like any deleted recording's.
-    for key in dict.fromkeys(k for k in (show.show_key, show.recording_key) if k):
+    # And every laptop that joined the show (services/joins.py): its key uploads here too.
+    from . import joins
+
+    joined = joins.keys_of(show)
+    for key in dict.fromkeys(k for k in (show.show_key, show.recording_key, *joined) if k):
         db.session.execute(
             insert(DeletedRecording)
             .values(organization_id=org_id, show_key=key, deleted_by_id=user.id)

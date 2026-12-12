@@ -174,13 +174,108 @@ def typed(text: str) -> list[str]:
     return out
 
 
+# ---------- colours: one product, several SKUs ----------
+#
+# A product can come in several colours (Javier's call, 2026-12-12: "wireless headphone, 10
+# pink, 15 black"): each colour is a SKU of the product with its own stock, its name the
+# colour. A spot holds the product (one of its SKUs is laid out); which colour a winner gets
+# is chosen per win. The winner may say it on their pick line ("B4 pink"); otherwise a person
+# picks it in Review. A colour is never guessed.
+
+_COLOUR_WORD = re.compile(r"[a-z0-9]+")
+
+
+def colours(sku_ids) -> dict[int, list[dict]]:
+    """sku id → the colours of its product, when the product has more than one SKU in use:
+    [{"skuId", "colour", "name", "product"}], by colour. A SKU whose product has one SKU in
+    use is left out."""
+    ids = {i for i in sku_ids if i}
+    if not ids:
+        return {}
+    products = select(Sku.product_id).where(Sku.id.in_(ids))
+    rows = db.session.execute(
+        select(Sku.id, Sku.product_id, Sku.name, _NAME, Product.name)
+        .join(Product, Product.id == Sku.product_id)
+        .where(Sku.product_id.in_(products), Sku.active)
+        .order_by(Sku.product_id, func.lower(Sku.name), Sku.id)
+    ).all()
+    by_product: dict[int, list[dict]] = defaultdict(list)
+    product_of: dict[int, int] = {}
+    for sku_id, product_id, colour, name, product in rows:
+        by_product[product_id].append(
+            {
+                "skuId": sku_id,
+                "colour": (colour or "").strip() or name,
+                "name": name,
+                "product": product,
+            }
+        )
+        product_of[sku_id] = product_id
+    return {
+        sku_id: by_product[product_of[sku_id]]
+        for sku_id in ids
+        if sku_id in product_of and len(by_product[product_of[sku_id]]) > 1
+    }
+
+
+def _words(text: str) -> list[str]:
+    return _COLOUR_WORD.findall((text or "").lower())
+
+
+def colour_said(body: str, options: list[dict]) -> dict | None:
+    """The one colour of `options` that a line names, as whole words ("B4 pink please" →
+    the pink SKU; "light blue" needs both words). None when it names none, or more than one
+    (a longer name wins over one inside it: "light blue" over "blue")."""
+    said_ = _words(body)
+    joined = f" {' '.join(said_)} "
+    found = [
+        o for o in options if _words(o["colour"]) and f" {' '.join(_words(o['colour']))} " in joined
+    ]
+    # "light blue" said: "blue" is inside it, not a second colour.
+    found = [
+        o
+        for o in found
+        if not any(
+            other is not o
+            and len(_words(other["colour"])) > len(_words(o["colour"]))
+            and f" {' '.join(_words(o['colour']))} " in f" {' '.join(_words(other['colour']))} "
+            for other in found
+        )
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def colour_words(options: list[dict]) -> set[str]:
+    """Every word of these colours' names (a pick line may hold them besides the spot)."""
+    return {w for o in options for w in _words(o["colour"])}
+
+
+def with_colour(pick: dict, body: str, options: list[dict] | None) -> dict:
+    """A pick {"skuId", "name", …} of a product that comes in several colours: the colour the
+    line names (its SKU and name), else the pick with `colourOpen` and the product's own name
+    (a person picks the colour).
+    Either way `colours` lists them, so a person can change it. Unchanged for one colour."""
+    if not options:
+        return pick
+    chosen = colour_said(body, options)
+    if chosen is None:
+        # The product, not the colour the spot happens to hold.
+        return {**pick, "name": options[0]["product"], "colours": options, "colourOpen": True}
+    return {**pick, "skuId": chosen["skuId"], "name": chosen["name"], "colours": options}
+
+
 def suggest(sales: list[Sale]) -> dict[int, dict]:
     """sale id → the spot its winner named, as {"spot", "skuId", "name"}: from the winner's
     latest own chat line after the win that names a spot, when it names exactly one and that
     spot is laid out with a product in use. Only for shows with a layout. Which win a line
     belongs to is sale_chat's rule, so it needs every standing sale of those shows."""
     return {
-        sale_id: {"spot": said_["spots"][0], "skuId": said_["skuId"], "name": said_["name"]}
+        sale_id: {
+            "spot": said_["spots"][0],
+            "skuId": said_["skuId"],
+            "name": said_["name"],
+            **{k: said_[k] for k in ("colours", "colourOpen") if k in said_},
+        }
         for sale_id, said_ in said(sales).items()
         if said_["skuId"] is not None
     }
@@ -210,7 +305,9 @@ def said(sales: list[Sale], *, until: datetime | None = None) -> dict[int, dict]
     show whose laptops' clocks would hand a line to the wrong win (`sale_chat.unsafe`).
 
     The latest line decides: "actually C9" after "B4" drops B4, even when C9 is not laid out.
-    `until`: lines typed after that moment are not read (picks close when the show ends)."""
+    `until`: lines typed after that moment are not read (picks close when the show ends).
+    A product that comes in several colours carries `colours`, and `colourOpen` when the line
+    named none of them (`with_colour`)."""
     sources = _sources({s.show_id for s in sales})
     if not sources:
         return {}
@@ -239,6 +336,8 @@ def said(sales: list[Sale], *, until: datetime | None = None) -> dict[int, dict]
         .options(selectinload(Sale.event).selectinload(ParsedEvent.message))
     ).all()
     lines = sale_chat.around(list(standing), limit=None)
+    # The products that come in several colours: the line may name the colour too.
+    options = colours({sku for shown in layout.values() for sku, _ in shown.values()})
     out: dict[int, dict] = {}
     for sale in sales:
         spots = layout.get(sale.show_id)
@@ -251,12 +350,13 @@ def said(sales: list[Sale], *, until: datetime | None = None) -> dict[int, dict]
             if not named:
                 continue
             one = spots.get(named[0]) if len(named) == 1 else None
-            out[sale.id] = {
+            found = {
                 "spots": named,
                 "skuId": one[0] if one else None,
                 "name": one[1] if one else None,
                 "at": line["capturedAt"],
                 "messageId": line["id"],
             }
+            out[sale.id] = with_colour(found, line["body"], options.get(one[0])) if one else found
             break
     return out

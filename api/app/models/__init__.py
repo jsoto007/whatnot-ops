@@ -3,12 +3,14 @@ from .accounts import AuditLog, Invite, LicenceAcceptance, PasswordReset, Role, 
 from .ai import AiCall
 from .buyers import Buyer, BuyerName
 from .core import (
+    ChatCopy,
     ChatMessage,
     DeletedRecording,
     Device,
     DevicePairing,
     Organization,
     RateLimit,
+    RecordingJoin,
     ShelfLayout,
     ShelfSpot,
     ShelfUnit,
@@ -45,6 +47,8 @@ from .whatnot import (
 )
 
 __all__ = [
+    "ChatCopy",
+    "RecordingJoin",
     "AiCall",
     "AuditLog",
     "Buyer",

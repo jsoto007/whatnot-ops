@@ -239,6 +239,10 @@ def show_status(show_key: str):
         .filter_by(organization_id=g.device.organization_id, show_key=show_key)
         .first()
     )
+    if show is None:  # a laptop that joined another laptop's show (services/joins.py)
+        from ..services import joins
+
+        show = joins.joined(g.device.organization_id, show_key)
     if show is None:
         return jsonify({"error": "unknown show"}), 404
     return jsonify(

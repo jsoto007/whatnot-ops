@@ -220,7 +220,11 @@ function ShowQueue({ group, elsewhere, hidden, skus, onDone }: { group: ShowGrou
 function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onDone: () => Promise<unknown> }) {
   // The spot the winner typed is a choice for this win, not a name for the product: not remembered.
   const pick = item.proposal?.pick as PickFound | undefined
-  const [skuId, setSkuId] = useState(pick?.state === 'product' && pick.skuId ? String(pick.skuId) : item.shelf ? String(item.shelf.skuId) : '')
+  // A product in several colours: the colours to choose from, and none chosen when the winner
+  // named none (the spot's own SKU is only one of them).
+  const found = pick?.state === 'product' ? pick : pick ? undefined : (item.shelf ?? undefined)
+  const colours = found?.colours && found.colours.length > 1 ? found.colours : null
+  const [skuId, setSkuId] = useState(found?.skuId && !found.colourOpen ? String(found.skuId) : '')
   // A title that names one lot of one show ("… #520") is never learned: the box is not offered.
   const canRemember = item.sale?.rememberName !== false
   // Whatnot says this win is paid and its product is still to pick: this question is the only
@@ -295,7 +299,17 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
             {!pick && item.shelf && (
               <p className="small" data-testid="shelf-pick">
                 Typed <b>{item.shelf.spot}</b> in chat: {item.shelf.name} on this show’s shelves.
+                {item.shelf.colourOpen && ' The winner did not say which colour: pick one.'}
               </p>
+            )}
+            {colours && (
+              <div className="chips filter colours" role="group" aria-label={`Colour for review ${item.id}`} data-testid="colours">
+                {colours.map((c) => (
+                  <button key={c.skuId} type="button" className={'chip' + (skuId === String(c.skuId) ? ' on' : '')} aria-pressed={skuId === String(c.skuId)} onClick={() => setSkuId(String(c.skuId))}>
+                    {c.colour}
+                  </button>
+                ))}
+              </div>
             )}
             <div className="sku-field">
               <span className="sku-label">SKU</span>
