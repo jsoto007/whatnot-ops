@@ -67,7 +67,7 @@ from ...db import db
 from ...models import WhatnotOrder, WhatnotSyncState
 from .. import dashboard, jobs
 from . import connection, sync
-from .client import NotFound, WhatnotClient, WhatnotError, client_for, when
+from .client import NotFound, WhatnotClient, WhatnotError, when
 
 log = logging.getLogger(__name__)
 
@@ -88,12 +88,24 @@ ATTEMPTS = 5  # a job's attempts (`Job.max_attempts`): one round of failures is 
 LIVE_CHECK_EVERY = 30.0  # seconds between asking Whatnot which shows are live
 
 
-def _row(org_id: int) -> WhatnotSyncState | None:
-    """The bookkeeping row, never made by looking (the timer asks every five minutes)."""
+def _row(org_id: int, connection_id: int | None = None) -> WhatnotSyncState | None:
+    """An account's bookkeeping row (none named: the shop's first account's), never made by
+    looking (the timer asks every five minutes)."""
+    cid = connection_id if connection_id is not None else connection._first_id(org_id)
     return db.session.scalar(
-        select(WhatnotSyncState).where(
-            WhatnotSyncState.organization_id == org_id, WhatnotSyncState.resource == RESOURCE
+        select(WhatnotSyncState)
+        .where(
+            WhatnotSyncState.organization_id == org_id,
+            WhatnotSyncState.resource == RESOURCE,
+            (WhatnotSyncState.connection_id == cid)
+            # One with no account (an older release's) is the first account's only.
+            | (
+                WhatnotSyncState.connection_id.is_(None)
+                & connection._first_id(org_id).is_not_distinct_from(cid)
+            ),
         )
+        .order_by(WhatnotSyncState.connection_id.nulls_last(), WhatnotSyncState.id)
+        .limit(1)
     )
 
 
@@ -105,17 +117,19 @@ def claim(counts: dict | None) -> tuple[str | None, str | None]:
     return (since, until) if since and until else (None, None)
 
 
-def complete_since(org_id: int) -> datetime | None:
-    """The date from which the app holds every order Whatnot has for the shop, once a run
+def complete_since(org_id: int, connection_id: int | None = None) -> datetime | None:
+    """The date from which the app holds every order Whatnot has for the account, once a run
     has completed (None until then). It says nothing about the days after `claim`'s second
     date: the show reads and the daily top-up keep those current."""
-    row = _row(org_id)
+    row = _row(org_id, connection_id)
     return when(claim(row.counts)[0]) if row is not None else None
 
 
 def on_air(org_id: int) -> bool:
-    """A show of the shop is on air: the timer's own rule for holding back its open-order
-    read (`sync.on_air_now`; a show left "live" past 12 hours is over, see showend.py)."""
+    """A show of the shop, on any of its accounts, is on air: the timer's own rule for
+    holding back its open-order read (`sync.on_air_now`; a show left "live" past 12 hours is
+    over, see showend.py). Any account's: the one worker that runs these slices is the one
+    a live show's orders wait on."""
     return sync.on_air_now(org_id)
 
 
@@ -128,12 +142,12 @@ def retry_wait(counts: dict | None) -> timedelta:
     return min(RETRY_AFTER * 2 ** min((fails - 1) // ATTEMPTS, 16), MAX_RETRY_AFTER)
 
 
-def due(org_id: int) -> bool:
+def due(org_id: int, connection_id: int | None = None) -> bool:
     """The timer's question: is no show on air, and is there a run to make: the first, the
     next top-up (`SWEEP_EVERY` after the last one began), or the carrying on of one that
     failed or stopped? A run that failed or stopped waits like the other reads do, by when
-    it last started, not for every five-minute pass."""
-    row = _row(org_id)
+    it last started, not for every five-minute pass. Per account: each has its own run."""
+    row = _row(org_id, connection_id)
     if row is not None:
         counts = row.counts or {}
         until = when(claim(counts)[1])
@@ -146,12 +160,13 @@ def due(org_id: int) -> bool:
     return not on_air(org_id)
 
 
-def schedule(org_id: int, *, delay_s: int = 0) -> None:
+def schedule(org_id: int, connection_id: int | None = None, *, delay_s: int = 0) -> None:
+    """Queue a slice of one account's run (none named: the shop's first)."""
     jobs.enqueue(
         KIND,
-        {"org_id": org_id},
+        {"org_id": org_id, "connection_id": connection_id},
         org_id=org_id,
-        dedupe_key=f"{KIND}:{org_id}",
+        dedupe_key=f"{KIND}:{org_id}:{connection_id}",
         delay_s=delay_s,
     )
 
@@ -198,7 +213,7 @@ def run(org_id: int, client: WhatnotClient, *, budget_s: float | None = None) ->
     `skipped`: orders read, not held before, and left out (Whatnot says they have no items)
     by it; `fails`: failed rounds in a row."""
     budget = RUN_SECONDS if budget_s is None else budget_s
-    state = connection.sync_state(org_id, RESOURCE)
+    state = connection.sync_state(org_id, RESOURCE, client.connection_id)
     cursor = dict(state.cursor or {})
     counts = dict(state.counts or {})
     if not cursor.get("floor"):
@@ -226,7 +241,7 @@ def run(org_id: int, client: WhatnotClient, *, budget_s: float | None = None) ->
                 out["completeSince"] = cursor["floor"]
             out["completedAt"] = datetime.now(UTC).isoformat()
         out["complete"] = bool(out.get("completeSince"))
-        st = connection.sync_state(org_id, RESOURCE)
+        st = connection.sync_state(org_id, RESOURCE, client.connection_id)
         # A finished run leaves no cursor: the next one starts afresh and upserts everything.
         st.cursor = None if finished else dict(cursor, seen=seen, new=new, skipped=skipped)
         st.counts = out
@@ -335,16 +350,17 @@ def backfill_job(payload: dict) -> None:
         return
     if on_air(org_id):
         return  # the timer asks again once the show is over
-    client = client_for(conn)
-    before = int(((connection.sync_state(org_id, RESOURCE).cursor) or {}).get("seen") or 0)
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
+    cid = client.connection_id
+    before = int(((connection.sync_state(org_id, RESOURCE, cid).cursor) or {}).get("seen") or 0)
     try:
-        counts = sync._run(
-            org_id, RESOURCE, lambda: run(org_id, client), connection_id=client.connection_id
-        )
+        counts = sync._run(org_id, RESOURCE, lambda: run(org_id, client), connection_id=cid)
     except WhatnotError:
         # `_run` has kept why. The timer waits longer after each round of failures, so a
         # run that can never work is not asked for every hour for ever.
-        st = connection.sync_state(org_id, RESOURCE)
+        st = connection.sync_state(org_id, RESOURCE, cid)
         st.counts = {**(st.counts or {}), "fails": int((st.counts or {}).get("fails") or 0) + 1}
         db.session.commit()
         raise
@@ -354,5 +370,5 @@ def backfill_job(payload: dict) -> None:
     if counts and (counts["seen"] != before or counts["finished"]):
         buyers.schedule_link(org_id)
     if counts and not counts["finished"] and not counts["paused"] and not jobs.inline():
-        schedule(org_id, delay_s=NEXT_SLICE_S)  # inline (dev, tests) leaves it to the timer
+        schedule(org_id, cid, delay_s=NEXT_SLICE_S)  # inline (dev, tests): left to the timer
     db.session.commit()

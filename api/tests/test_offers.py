@@ -311,3 +311,83 @@ def test_a_product_number_too_large_to_be_one_is_refused_not_an_error(app, clien
         r = client.post(f"/api/orders/sales/{sale_id}/products", json={"skuId": big}, headers=h)
         assert r.status_code == 400
     assert products(app) == [[("RED", 1)]]
+
+
+def test_a_bogo_listing_holds_two_products_the_winner_picks_one_and_a_person_the_other(app, stage):
+    """ "BOGO - Choose 1 & We Choose 1 For You": the title alone is the offer. The winner's
+    spot fills one product; the second is the shop's choice, left for a person."""
+    from datetime import timedelta
+
+    from tests.test_whatnot_orders import apply, order, read
+
+    order(
+        stage,
+        "ann_made_up",
+        "BOGO - Choose 1 & We Choose 1 For You #1",
+        1100,
+        created=stage["start"] + timedelta(minutes=10),
+    )
+    read(app, stage)
+    apply(app, stage)
+    stage["say"]("ann_made_up", "B4", 10.5)
+    assert stage["go"]() == {"suggested": 1, "changed": 1}
+    (pick,) = found(app)
+    assert (pick["spot"], pick["allowed"], pick["held"]) == ("B4", 2, ["short"])
+
+
+def test_the_host_can_take_a_titles_offer_back_and_a_person_overrules_both(app, stage):
+    from datetime import timedelta
+
+    from tests.test_whatnot_orders import apply, order, read
+
+    order(
+        stage,
+        "ann_made_up",
+        "BOGO - Choose 1 & We Choose 1 For You #1",
+        1100,
+        created=stage["start"] + timedelta(minutes=10),
+    )
+    read(app, stage)
+    apply(app, stage)
+    with app.app_context():
+        sale = db.session.scalar(select(Sale))
+        assert offers.allowed(sale, {}) == 2
+        assert offers.allowed(sale, {1: 1}) == 1  # "#1 is not bogo"
+        sale.products_allowed = 3
+        assert offers.allowed(sale, {1: 1}) == 3
+        db.session.rollback()
+
+
+def test_the_shops_second_whatnot_account_counts_as_the_host_and_a_look_alike_does_not(app, world):
+    """One shop on two Whatnot accounts: either account's handle hosts (design Q5), for
+    offers and for the classifier. A disconnected account no longer does, and a viewer
+    cannot borrow the name."""
+    from datetime import UTC, datetime
+
+    from app.models import EventKind, WhatnotConnection
+    from app.services import hosts
+
+    with app.app_context():
+        org = db.session.get(Organization, world["org"])
+        gone = datetime.now(UTC)
+        for seller, name, off in (
+            ("900001", "host_shop", None),
+            ("900002", "@Second_Made_Up", None),
+            ("900003", "old_made_up", gone),
+        ):
+            db.session.add(
+                WhatnotConnection(
+                    organization_id=org.id, seller_id=seller, username=name, disconnected_at=off
+                )
+            )
+        db.session.commit()
+        assert hosts.of_org(org) == {"host_shop", "second_made_up"}
+        assert offers.trusted(org) == {"host_shop", "second_made_up"}
+        who = hosts.of_org(org)
+        for user, authority in (
+            ("SECOND_made_up", True),
+            ("old_made_up", False),
+            ("second_made_up2", False),
+        ):
+            c = rules.classify(user, "sold to lani808", f"{user} sold to lani808", host=who)
+            assert c.kind is EventKind.sale and (c.confidence >= 0.8) is authority, user

@@ -166,11 +166,17 @@ def on_air(shows, now: datetime | None = None) -> bool:
     return any(not found[id(ws)].over for ws in shows)
 
 
-def ended_within(org_id: int, within: timedelta, now: datetime | None = None):
-    """The shop's shows whose end has passed and is no older than `within`, each with that
-    end: [(show, end)]. The database narrows them by the times a show's end can be computed
-    from (an end is never more than `ON_AIR_AT_MOST` after the latest of them); this module
-    decides."""
+def ended_within(
+    org_id: int,
+    within: timedelta,
+    now: datetime | None = None,
+    *,
+    connection_id: int | None = None,
+):
+    """The shop's shows (of this Whatnot account when one is named) whose end has passed and
+    is no older than `within`, each with that end: [(show, end)]. The database narrows them by
+    the times a show's end can be computed from (an end is never more than `ON_AIR_AT_MOST`
+    after the latest of them); this module decides."""
     now = now or datetime.now(UTC)
     since = now - within
     reported = select(Show.whatnot_show_id).where(
@@ -181,6 +187,7 @@ def ended_within(org_id: int, within: timedelta, now: datetime | None = None):
     shows = db.session.scalars(
         select(WhatnotShow).where(
             WhatnotShow.organization_id == org_id,
+            *((sync_account(connection_id),) if connection_id is not None else ()),
             WhatnotShow.status.in_(AIRED),
             or_(
                 func.greatest(
@@ -307,3 +314,10 @@ def _laptops(shows, now: datetime | None = None) -> tuple[dict[int, datetime], s
                 continue
         out[show_id] = at
     return out, waiting
+
+
+def sync_account(connection_id: int):
+    """`sync._of_account` for shows (kept here: sync imports this module)."""
+    from .sync import _of_account
+
+    return _of_account(WhatnotShow, connection_id)

@@ -42,7 +42,7 @@ from .. import jobs, pipeline, reconcile, sale_gifts
 from ..catalog import norm_alias
 from ..orders import STANDING
 from ..reconcile import Plan, Row
-from . import catalog, connection, sync
+from . import accounts, catalog, connection, sync
 
 log = logging.getLogger(__name__)
 
@@ -77,9 +77,9 @@ def whatnot_show_of(show: Show) -> WhatnotShow | None:
     return db.session.get(WhatnotShow, show.whatnot_show_id) if show.whatnot_show_id else None
 
 
-# The token no longer reads the shop's orders (or reads another seller's): a person has to
-# act before any arrive.
-BLIND = ("token_rejected", "no_permission", "wrong_account")
+# The token no longer reads the account's orders (or reads another seller's, or the server
+# has none for it): a person has to act before any arrive.
+BLIND = ("token_rejected", "no_permission", "wrong_account", "token_missing")
 
 
 def decides(show: Show) -> bool:
@@ -94,11 +94,15 @@ def decides(show: Show) -> bool:
     False in every other case, where the stream's decline closes the sale as it always did:
     "Compare only", a recording not matched yet, a token Whatnot rejects, orders with no
     buyer to speak of (`apply` refuses those, so no order would ever close the sale)."""
-    conn = connection.active(show.organization_id)
+    ws = whatnot_show_of(show)
+    if ws is None:
+        return False
+    # The show's own account: with two, one may apply as orders arrive and the other only
+    # compare, and only the account the show is on says which.
+    conn = connection.of_id(show.organization_id, ws.connection_id)
     if conn is None or conn.orders_mode != "auto" or conn.problem in BLIND:
         return False
-    ws = whatnot_show_of(show)
-    if ws is None or sync.history(conn, ws):
+    if sync.history(conn, ws):
         return False
     return not blind(ws)
 
@@ -702,7 +706,9 @@ def _existing_sale_for(org_id: int, row: Row, taken: set[int]) -> Sale | None:
     """A sale already tied to this order and listing anywhere in the shop (for example in
     a recording that was matched to another show since), not yet used by another item of
     this run: two items of one order with the same title are two sales, not one. A sale
-    that stands comes before one that was closed."""
+    that stands comes before one that was closed. Not limited to one Whatnot account: the
+    order's own id names the win, and a recording tied to the wrong account must not make
+    the order a second sale."""
     found = [
         sale
         for sale in db.session.scalars(
@@ -719,18 +725,22 @@ def _existing_sale_for(org_id: int, row: Row, taken: set[int]) -> Sale | None:
     return found[0] if found else None
 
 
-def _unclaimed_win(org_id: int, show_ids: list[int], row: Row, taken: set[int]) -> Sale | None:
+def _unclaimed_win(show: Show, show_ids: list[int], row: Row, taken: set[int]) -> Sale | None:
     """A sale a win line made for this very win, tied to no order yet: the same buyer and
     the same win by `pipeline.same_win` (lot, price, close in time). Looked for across the
     shop, like the win line's own search (`pipeline.claim_order_sale`): the recording that
     holds it may be matched to another show. Also what catches a sale the parser made
-    while this run was planning (they are separate transactions)."""
+    while this run was planning (they are separate transactions). Only in shows on the same
+    Whatnot account as the order's show: a buyer may win on both of the shop's accounts the
+    same evening (whatnot/accounts.py)."""
+    org_id = show.organization_id
     candidates = db.session.execute(
         select(Sale, ChatMessage.captured_at)
         .outerjoin(ParsedEvent, Sale.event_id == ParsedEvent.id)
         .outerjoin(ChatMessage, ParsedEvent.message_id == ChatMessage.id)
         .where(
             Sale.organization_id == org_id,
+            *accounts.same_account(show, Sale.show_id),
             Sale.external_order_id.is_(None),
             Sale.status.in_(pipeline.OPEN + (SaleStatus.paid,)),
             func.lower(Sale.buyer_username) == row.buyer.lower(),
@@ -818,7 +828,7 @@ def apply(show: Show, *, user=None) -> dict:
             taken.add(sale.id)
             return False
         if sale is None:
-            sale = _unclaimed_win(org_id, show_ids, row, taken)
+            sale = _unclaimed_win(primary, show_ids, row, taken)
             if sale is not None:
                 sale.external_order_id = row.external_id
         if sale is None:
@@ -1521,16 +1531,19 @@ def apply_show_job(payload: dict) -> None:
     """ "auto" mode: apply a show's orders after they changed. Skipped quietly when the
     mode was switched back, the show has no place in the app yet, or orders lack buyers."""
     org_id = payload["org_id"]
-    conn = connection.active(org_id)
-    if conn is None or conn.orders_mode != "auto":
-        return
     ws = db.session.scalar(
         select(WhatnotShow).where(
             WhatnotShow.organization_id == org_id,
             WhatnotShow.whatnot_id == payload["whatnot_show_id"],
         )
     )
-    if ws is None or sync.history(conn, ws):
+    if ws is None:
+        return
+    # The mode of the account the show is on: another account's "auto" applies nothing here.
+    conn = connection.of_id(org_id, ws.connection_id)
+    if conn is None or conn.orders_mode != "auto":
+        return
+    if sync.history(conn, ws):
         return  # over before the shop connected: a person may apply it, nothing else does
     whatnot_show_id = payload["whatnot_show_id"]
     for attempt in range(3):

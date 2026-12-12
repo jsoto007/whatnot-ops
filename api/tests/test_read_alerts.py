@@ -24,6 +24,14 @@ from app.services.whatnot import connection, sync, watch, webhooks
 from app.services.whatnot.client import Forbidden, Unauthorized, Unavailable, client_for
 
 
+@pytest.fixture(autouse=True)
+def refused_for_good(monkeypatch):
+    """These tests follow a token Whatnot really refuses: asked "who am I" again, it refuses
+    that too. A single refusal of a token that still works is no rejection
+    (`connection._token_still_works`; tests/test_token_blip.py)."""
+    monkeypatch.setattr(connection, "_token_still_works", lambda org_id, cid: False)
+
+
 def ago(**kw):
     return datetime.now(UTC) - timedelta(**kw)
 

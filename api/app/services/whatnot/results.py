@@ -125,10 +125,24 @@ def read_results(org_id: int, client: WhatnotClient, ws: WhatnotShow) -> str | N
         return None
 
 
-def schedule_results(org_id: int, whatnot_show_id: str, *, tries: int = 0, delay_s: int = 0):
+def schedule_results(
+    org_id: int,
+    whatnot_show_id: str,
+    connection_id: int | None = None,
+    *,
+    tries: int = 0,
+    delay_s: int = 0,
+):
+    """Queue asking for a show's results, with the show's own account (`connection_id`,
+    else the stored show's)."""
     return jobs.enqueue(
         "whatnot_show_results",
-        {"org_id": org_id, "whatnot_show_id": whatnot_show_id, "tries": tries},
+        {
+            "org_id": org_id,
+            "whatnot_show_id": whatnot_show_id,
+            "tries": tries,
+            "connection_id": connection_id,
+        },
         org_id=org_id,
         dedupe_key=f"whatnot_show_results:{org_id}:{whatnot_show_id}",
         delay_s=delay_s,
@@ -140,14 +154,15 @@ def show_results_job(payload: dict) -> None:
     """Ask for a show's results; while Whatnot is still working them out, ask again later
     (a few times: after that the timer picks it up for a week)."""
     org_id, tries = payload["org_id"], int(payload.get("tries") or 0)
-    conn = connection.for_payload(payload)
-    if conn is None:
-        return
     ws = sync._show_row(org_id, payload.get("whatnot_show_id"))
     if ws is None:
         return
+    # The show's own account: another account's token reads its results as missing.
+    conn = connection.of_id(org_id, ws.connection_id or payload.get("connection_id"))
+    if conn is None:
+        return
     refresh = ws.analytics_status in FINAL  # figures held already: this is the re-read
-    if refresh and sync.on_air_now(org_id):
+    if refresh and sync.on_air_now(org_id, conn.id):
         return
     status = sync._run(
         org_id,
@@ -162,20 +177,20 @@ def show_results_job(payload: dict) -> None:
         return
     if status == "NOT_ENDED" and ws.status in showend.ON_AIR:
         return  # Whatnot still calls it live: asked again only once it says the show ended
-    schedule_results(org_id, ws.whatnot_id, tries=tries + 1, delay_s=RESULTS_EVERY_S)
+    schedule_results(org_id, ws.whatnot_id, conn.id, tries=tries + 1, delay_s=RESULTS_EVERY_S)
 
 
-def results_due(org_id: int) -> list[str]:
-    """Recently ended shows to ask Whatnot about: those whose results it had not finished
-    when we last asked, and (`RESULTS_REFRESH_WINDOW`) those it had called GENERATED, which
-    it can still change. Hourly at most for the shop; the re-reads wait while a show is
-    on air."""
-    if not sync._due(org_id, "analytics", timedelta(hours=1)):
+def results_due(org_id: int, connection_id: int | None = None) -> list[str]:
+    """Recently ended shows of this account to ask Whatnot about: those whose results it had
+    not finished when we last asked, and (`RESULTS_REFRESH_WINDOW`) those it had called
+    GENERATED, which it can still change. Hourly at most per account; the re-reads wait
+    while one of its shows is on air."""
+    if not sync._due(org_id, "analytics", timedelta(hours=1), connection_id):
         return []
     now = datetime.now(UTC)
     # Over by Whatnot's end, or by the one showend.py works out when Whatnot gives none.
     pending, refresh = [], []
-    for ws, end in showend.ended_within(org_id, RESULTS_WINDOW, now):
+    for ws, end in showend.ended_within(org_id, RESULTS_WINDOW, now, connection_id=connection_id):
         if ws.analytics_status == "NOT_ENDED" and ws.status in showend.ON_AIR:
             # Over by the app's rule (showend.py) while Whatnot still calls it live: it said
             # it has no results for a show it has not ended. Asked again once it says ended.
@@ -187,7 +202,7 @@ def results_due(org_id: int) -> list[str]:
             early = at is None or at < end + RESULTS_EARLY
             if at is None or now - at >= (timedelta(hours=1) if early else RESULTS_REFRESH_EVERY):
                 refresh.append(ws.whatnot_id)
-    return pending + ([] if not refresh or sync.on_air_now(org_id) else refresh)
+    return pending + ([] if not refresh or sync.on_air_now(org_id, connection_id) else refresh)
 
 
 # ---------- the financial ledger ----------
@@ -372,6 +387,9 @@ def store(
             stmt.on_conflict_do_update(
                 constraint="uq_whatnot_ledger_org_txn",
                 set_={k: stmt.excluded[k] for k in batch[0] if k not in keep},
+                # A transaction id another account's file brought is that account's line:
+                # never written over by this one's.
+                where=sync.same_account(WhatnotLedgerEntry, stmt),
             ).returning(
                 WhatnotLedgerEntry.ledger_transaction_id,
                 WhatnotLedgerEntry.transaction_type,
@@ -411,11 +429,14 @@ def store(
     return out
 
 
-def _span(org_id: int) -> tuple[datetime, datetime]:
+def _span(org_id: int, connection_id: int | None = None) -> tuple[datetime, datetime]:
+    """From a little before this account's last line (another account's lines say nothing
+    about how far this one's were read), or its first five weeks."""
     now = datetime.now(UTC)
     last = db.session.scalar(
         select(func.max(WhatnotLedgerEntry.completed_at)).where(
             WhatnotLedgerEntry.organization_id == org_id,
+            sync._of_account(WhatnotLedgerEntry, connection_id),
             # A line dated in the future (a bad date) must not push every later read past
             # today, where nothing would ever be found again.
             WhatnotLedgerEntry.completed_at <= now,
@@ -433,13 +454,14 @@ def _stamp(at: datetime) -> str:
     return f"{at:%Y-%m-%dT%H:%M:%S}.{at.microsecond // 1000:03d}Z"
 
 
-def _expire_stale_runs(org_id: int) -> None:
+def _expire_stale_runs(org_id: int, connection_id: int | None = None) -> None:
     """A report Whatnot never finished must not block the ledger for good: after six hours
     it is given up, and the next read asks for a new one."""
     db.session.execute(
         update(WhatnotReport)
         .where(
             WhatnotReport.organization_id == org_id,
+            sync._of_account(WhatnotReport, connection_id),
             WhatnotReport.report_type == REPORT,
             WhatnotReport.status.in_(OPEN_RUNS),
             WhatnotReport.requested_at < datetime.now(UTC) - RUN_GIVE_UP,
@@ -448,13 +470,16 @@ def _expire_stale_runs(org_id: int) -> None:
     )
 
 
-def open_runs(org_id: int) -> list[WhatnotReport]:
-    _expire_stale_runs(org_id)
+def open_runs(org_id: int, connection_id: int | None = None) -> list[WhatnotReport]:
+    """This account's reports Whatnot is still building (only its token can ask about
+    them; none named: every account's)."""
+    _expire_stale_runs(org_id, connection_id)
     return list(
         db.session.scalars(
             select(WhatnotReport)
             .where(
                 WhatnotReport.organization_id == org_id,
+                sync._of_account(WhatnotReport, connection_id),
                 WhatnotReport.report_type == REPORT,
                 WhatnotReport.status.in_(OPEN_RUNS),
             )
@@ -466,10 +491,11 @@ def open_runs(org_id: int) -> list[WhatnotReport]:
 def request(org_id: int, client: WhatnotClient, *, user=None) -> WhatnotReport:
     """Ask Whatnot to build the ledger since the last line we hold (or the last five
     weeks). While one is still being built, that one is returned instead."""
-    waiting = open_runs(org_id)
+    cid = client.connection_id
+    waiting = open_runs(org_id, cid)
     if waiting:
         return waiting[-1]
-    start, end = _span(org_id)
+    start, end = _span(org_id, cid)
     body = {
         "report_parameters": {
             "report_type": REPORT,
@@ -507,7 +533,7 @@ def request(org_id: int, client: WhatnotClient, *, user=None) -> WhatnotReport:
 def check(org_id: int, client: WhatnotClient) -> dict:
     """Look at each report still being built; download and import the ones that are done."""
     out = {"imported": 0, "new": 0, "waiting": 0}
-    for run in open_runs(org_id):
+    for run in open_runs(org_id, client.connection_id):
         try:
             data = client.report(run.whatnot_id)
         except NotFound:
@@ -553,12 +579,20 @@ def check(org_id: int, client: WhatnotClient) -> dict:
     return out
 
 
-def schedule_ledger(org_id: int, *, tries: int = 0, delay_s: int = 0, user_id: int | None = None):
+def schedule_ledger(
+    org_id: int,
+    connection_id: int | None = None,
+    *,
+    tries: int = 0,
+    delay_s: int = 0,
+    user_id: int | None = None,
+):
+    """Queue a read of one account's ledger (none named: the shop's first)."""
     return jobs.enqueue(
         "whatnot_ledger",
-        {"org_id": org_id, "tries": tries, "user_id": user_id},
+        {"org_id": org_id, "tries": tries, "user_id": user_id, "connection_id": connection_id},
         org_id=org_id,
-        dedupe_key=f"whatnot_ledger:{org_id}",
+        dedupe_key=f"whatnot_ledger:{org_id}:{connection_id}",
         delay_s=delay_s,
     )
 
@@ -571,32 +605,36 @@ def ledger_job(payload: dict) -> None:
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
+    cid = client.connection_id
 
     def run():
-        if tries == 0 and not open_runs(org_id):
+        if tries == 0 and not open_runs(org_id, cid):
             request(org_id, client)
             db.session.commit()
         return check(org_id, client)
 
-    result = sync._run(org_id, "ledger", run, flag=False, connection_id=client.connection_id)
+    result = sync._run(org_id, "ledger", run, flag=False, connection_id=cid)
     db.session.commit()
     if result and result["waiting"] and tries + 1 < LEDGER_TRIES and not jobs.inline():
-        schedule_ledger(org_id, tries=tries + 1, delay_s=LEDGER_EVERY_S)
+        schedule_ledger(org_id, cid, tries=tries + 1, delay_s=LEDGER_EVERY_S)
 
 
-def ledger_due(org_id: int) -> bool:
-    """The timer: a report is still being built, a day has passed since the last ask, or two
-    hours have while a recent show still has boxes to ship and none is on air."""
-    if open_runs(org_id):
+def ledger_due(org_id: int, connection_id: int | None = None) -> bool:
+    """The timer, for one account: a report is still being built, a day has passed since the
+    last ask, or two hours have while a recent show still has boxes to ship and none of the
+    account's shows is on air."""
+    if open_runs(org_id, connection_id):
         return True
-    if sync._due(org_id, "ledger", LEDGER_EVERY):
+    if sync._due(org_id, "ledger", LEDGER_EVERY, connection_id):
         return True
     # The cheap check first; only then the questions (a statement or two) and the air check.
     return (
-        sync._due(org_id, "ledger", LEDGER_SOON)
+        sync._due(org_id, "ledger", LEDGER_SOON, connection_id)
         and refunds.watching(org_id)
-        and not sync.on_air_now(org_id)
+        and not sync.on_air_now(org_id, connection_id)
     )
 
 

@@ -46,7 +46,7 @@ from ...models import (
     WhatnotVariant,
 )
 from .. import audit, jobs, rules, text
-from . import connection, webhooks
+from . import connection, sync, webhooks
 from .client import (
     Forbidden,
     NotFound,
@@ -56,6 +56,7 @@ from .client import (
     price_cents,
     worked,
 )
+from .tokens import TokenMissing
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +138,9 @@ def store_product(
             continue
         seen.add(variant_id)
         row = known.get(variant_id)
+        if row is not None and not _mine(row, connection_id):
+            sync._collision("listing", variant_id, row.connection_id, connection_id)
+            continue
         if row is None:
             row = WhatnotVariant(
                 organization_id=org_id,
@@ -154,17 +158,29 @@ def store_product(
         row.currency = _str(price.get("currency"), 3)
         row.available = _quantity(data)
         row.gone_at, row.synced_at = None, now
+        if row.connection_id is None:
+            row.connection_id = connection_id
     for variant_id, row in known.items():
-        if variant_id not in seen and row.gone_at is None:
+        if variant_id not in seen and row.gone_at is None and _mine(row, connection_id):
             row.gone_at = now
     db.session.flush()
     return len(seen)
 
 
-def _mark_gone(org_id: int, product_id: str, now: datetime) -> None:
+def _mine(row: WhatnotVariant, connection_id: int | None) -> bool:
+    """The listing is this account's (or has no account yet, or no account is named)."""
+    return connection_id is None or row.connection_id in (None, connection_id)
+
+
+def _mark_gone(
+    org_id: int, product_id: str, now: datetime, connection_id: int | None = None
+) -> None:
+    """The product is gone from this account's Whatnot: its listings here are marked gone.
+    Only this account's: another account's token reads its products as missing too."""
     for row in db.session.scalars(
         select(WhatnotVariant).where(
             WhatnotVariant.organization_id == org_id,
+            sync._of_account(WhatnotVariant, connection_id),
             WhatnotVariant.product_id == str(product_id)[:20],
             WhatnotVariant.gone_at.is_(None),
         )
@@ -181,7 +197,7 @@ def sync_product(org_id: int, client: WhatnotClient, product_id: str) -> int:
     except NotFound:
         product = None
     if not product:
-        _mark_gone(org_id, product_id, now)
+        _mark_gone(org_id, product_id, now, client.connection_id)
         return 0
     n = store_product(org_id, product, variants, now=now, connection_id=client.connection_id)
     auto_link(org_id)
@@ -238,6 +254,9 @@ def learn_listings(
         .join(WhatnotOrder, WhatnotOrder.id == WhatnotOrderItem.order_id)
         .where(
             WhatnotOrder.organization_id == org_id,
+            # This account's orders: its token reads only its own listings, and another
+            # account's would be stored as gone.
+            sync._of_account(WhatnotOrder, client.connection_id),
             WhatnotOrder.whatnot_show_id.in_(ids),
             WhatnotOrderItem.product_id.is_not(None),
             WhatnotOrderItem.variant_id.is_not(None),
@@ -455,7 +474,7 @@ def sync_catalog(org_id: int, client: WhatnotClient) -> dict:
             found = client.variants(product_id)
         except NotFound:
             # Deleted on Whatnot between the list and this call: it is simply gone.
-            _mark_gone(org_id, product_id, began)
+            _mark_gone(org_id, product_id, began, client.connection_id)
             continue
         variants += store_product(
             org_id, product, found, now=began, connection_id=client.connection_id
@@ -464,9 +483,12 @@ def sync_catalog(org_id: int, client: WhatnotClient) -> dict:
         if products % COMMIT_EVERY == 0:
             db.session.commit()
     if complete:
+        # Only this account's listings: the read went through ITS catalog, and says nothing
+        # about another account's.
         stale = db.session.scalars(
             select(WhatnotVariant).where(
                 WhatnotVariant.organization_id == org_id,
+                sync._of_account(WhatnotVariant, client.connection_id),
                 WhatnotVariant.gone_at.is_(None),
                 WhatnotVariant.synced_at < began,
             )
@@ -721,7 +743,7 @@ def listings(org_id: int) -> dict:
         )
     }
     per_product = for_skus(org_id) if rows else {}
-    state = connection.sync_state(org_id, RESOURCE) if conn is not None else None
+    state = connection.sync_state(org_id, RESOURCE, conn.id) if conn is not None else None
     out = []
     for r in rows:
         sku = skus.get(r.sku_id) if r.sku_id else None
@@ -779,12 +801,14 @@ def _run(org_id: int, fn, connection_id: int | None = None):
         counts = fn()
     except WhatnotError as e:
         db.session.rollback()
-        if not isinstance(e, Forbidden):
+        if isinstance(e, TokenMissing):
+            connection.flag_missing(org_id, connection_id)
+        elif not isinstance(e, Forbidden):
             connection.note_failure(org_id, e, RESOURCE, connection_id)
         state = connection.sync_state(org_id, RESOURCE, connection_id)
         state.last_error = f"{type(e).__name__} {e.problem}".strip()[:240]
         db.session.commit()
-        if isinstance(e, Forbidden):
+        if isinstance(e, Forbidden | TokenMissing):
             return None
         raise
     state = connection.sync_state(org_id, RESOURCE, connection_id)
@@ -792,7 +816,9 @@ def _run(org_id: int, fn, connection_id: int | None = None):
     state.last_ok_at, state.last_error = datetime.now(UTC), None
     if isinstance(counts, dict):
         state.counts = counts
-    connection.settle(org_id, RESOURCE, before, worked=worked() > answered)
+    connection.settle(
+        org_id, RESOURCE, before, worked=worked() > answered, connection_id=connection_id
+    )
     db.session.commit()
     return counts
 
@@ -803,16 +829,19 @@ def sync_catalog_job(payload: dict) -> None:
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
     _run(org_id, lambda: sync_catalog(org_id, client), client.connection_id)
 
 
-def schedule(org_id: int) -> None:
+def schedule(org_id: int, connection_id: int | None = None) -> None:
+    """Queue a full read of one account's catalog (none named: the shop's first)."""
     jobs.enqueue(
         "whatnot_sync_catalog",
-        {"org_id": org_id},
+        {"org_id": org_id, "connection_id": connection_id},
         org_id=org_id,
-        dedupe_key=f"whatnot_sync_catalog:{org_id}",
+        dedupe_key=f"whatnot_sync_catalog:{org_id}:{connection_id}",
     )
 
 
@@ -824,10 +853,11 @@ def _show_live(org_id: int) -> bool:
     return sync.on_air_now(org_id)
 
 
-def due(org_id: int) -> bool:
-    """Time for the daily read, and no show on air: the read makes one call per product
-    out of the same request budget the show's orders need."""
-    last = connection.sync_state(org_id, RESOURCE).last_started_at
+def due(org_id: int, connection_id: int | None = None) -> bool:
+    """Time for this account's daily read, and no show of any of the shop's accounts on air:
+    the read makes one call per product, and the one worker that runs it is the one the
+    show's orders wait on."""
+    last = connection.sync_state(org_id, RESOURCE, connection_id).last_started_at
     if last is not None and datetime.now(UTC) - last < CATALOG_EVERY:
         return False
     return not _show_live(org_id)

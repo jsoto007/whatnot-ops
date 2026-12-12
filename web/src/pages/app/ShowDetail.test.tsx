@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { AuthContext, type AuthState } from '../../auth/context'
 import type { ChatMessage, Product, Sale, SaleMode, Show } from '../../lib/api'
-import { CHAT_SEARCH_MS, ShowDetail } from './ShowDetail'
+import { CHAT_PAGE, CHAT_SEARCH_MS, ShowDetail } from './ShowDetail'
 
 const auth: AuthState = {
   me: {
@@ -187,6 +187,42 @@ test('the line where a winner picked a product is marked in soft green, and the 
   expect(picked).toHaveTextContent('b4 please')
   expect(screen.getByText('A2 or B4').closest('.chat-line')).not.toHaveClass('picked')
   expect(screen.getByTestId('picked-key')).toHaveTextContent('a winner picked a product')
+})
+
+test('every line of a long show can be read: the next page loads on request, the newest last', async () => {
+  const total = CHAT_PAGE + 3
+  const line = (id: number): ChatMessage => ({ id, seq: id, username: 'u', body: `line ${id}`, rawText: `u line ${id}`, capturedAt: '2026-10-25T01:38:05Z' })
+  const asked: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/messages/picks')) return new Response(JSON.stringify({ messageIds: [] }), { status: 200 })
+      if (!url.includes('/messages')) return new Response('{}', { status: 404 })
+      const p = new URL(url, 'http://ops.test').searchParams
+      asked.push(p.get('offset') ?? '')
+      const offset = Number(p.get('offset')), limit = Number(p.get('limit'))
+      const ids = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => offset + i + 1)
+      return new Response(JSON.stringify({ total, messages: ids.map(line) }), { status: 200 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter initialEntries={['/app/shows/3?tab=messages']}>
+          <Routes>
+            <Route path="/app/shows/:id" element={<ShowDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText(`line ${CHAT_PAGE}`)).toBeInTheDocument()
+  expect(screen.queryByText(`line ${total}`)).toBeNull()
+  expect(screen.getByTestId('messages-more')).toHaveTextContent(`Showing ${CHAT_PAGE} of ${total}.`)
+  fireEvent.click(screen.getByTestId('messages-more-button'))
+  expect(await screen.findByText(`line ${total}`)).toBeInTheDocument()
+  expect(asked).toEqual(['0', String(CHAT_PAGE)])
+  expect(screen.queryByTestId('messages-more')).toBeNull()
 })
 
 test('Parse now says so when the show is already being parsed (409)', async () => {

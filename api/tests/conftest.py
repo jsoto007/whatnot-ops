@@ -162,11 +162,71 @@ def fake_whatnot(app):
         WHATNOT_FETCH=fake.fetch,  # a link Whatnot hands out: a report's file, or a label
     )
     yield fake
+    _forget_whatnot(app)
+
+
+def _forget_whatnot(app):
+    from app.services.whatnot import tokens
+
     app.config.pop("WHATNOT_TRANSPORT", None)
     app.config.pop("WHATNOT_FETCH", None)
     app.config.pop("WHATNOT_SLEEP", None)
     app.config["WHATNOT_API_TOKEN"] = ""
     app.config["WHATNOT_WEBHOOK_SECRET"] = ""
+    app.config["WHATNOT_API_TOKENS"] = {}
+    app.config["WHATNOT_WEBHOOK_SECRETS"] = {}
+    tokens.forget()
+
+
+@pytest.fixture
+def two_sellers(app, world):
+    """One shop selling on two Whatnot accounts, each read with its own token (a
+    `FakePlatform`: asking one seller for the other's object is a 404). The plain token is
+    the first account's, a named one (`SECOND`) the other's. Both rows are inserted here:
+    connecting a second account from Settings is not open yet."""
+    from datetime import timedelta
+
+    from app.models import WhatnotConnection
+    from app.services.whatnot import tokens
+    from app.services.whatnot.fake import FakePlatform
+
+    platform = FakePlatform(
+        {"seller_id": "1234567", "username": "host_shop", "token": "wn_pat_tk_first"},
+        {"seller_id": "2345678", "username": "second_shop", "token": "wn_pat_tk_second"},
+    )
+    for fake in platform.sellers:
+        fake.sleeps = []
+    app.config.update(
+        WHATNOT_TRANSPORT=platform.transport,
+        WHATNOT_API_TOKEN=platform[0].token,
+        WHATNOT_API_TOKENS={"SECOND": platform[1].token},
+        WHATNOT_SLEEP=platform[0].sleeps.append,
+        WHATNOT_FETCH=platform.fetch,
+    )
+    tokens.forget()
+    with app.app_context():
+        since = datetime.now(UTC) - timedelta(days=1)
+        rows = [
+            WhatnotConnection(
+                organization_id=world["org"],
+                seller_id=fake.seller["id"],
+                username=fake.seller["username"],
+                connected_at=since,
+            )
+            for fake in platform.sellers
+        ]
+        db.session.add_all(rows)
+        db.session.commit()
+        ids = [row.id for row in rows]
+    yield {
+        **world,
+        "platform": platform,
+        "a": platform[0],
+        "b": platform[1],
+        "conn_a": ids[0],
+        "conn_b": ids[1],
+    }
+    _forget_whatnot(app)
 
 
 @pytest.fixture

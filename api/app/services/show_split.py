@@ -70,6 +70,7 @@ from ..models import (
     Sale,
     Show,
     ShowSaleMode,
+    WhatnotConnection,
     WhatnotLot,
     WhatnotOrder,
     WhatnotOrderItem,
@@ -786,16 +787,34 @@ def split_recordings(org_id: int) -> int:
     recordings = _recent(org_id, now)
     if not recordings:
         return 0
-    windows = _windows(org_id, now)
-    if len(windows) < 2:
+    every = _windows(org_id, now)
+    if len(every) < 2:
         return 0
+    from .whatnot import accounts
+
+    several = accounts.several(org_id)
+    first = db.session.scalar(
+        select(func.min(WhatnotConnection.id)).where(WhatnotConnection.organization_id == org_id)
+    )
+
+    def windows_for(show: Show) -> list[Window]:
+        """A shop on several Whatnot accounts: only the shows of the recording's own account
+        (a laptop watches one seller's page). Not known: every show, so a moment when two
+        accounts were live says nothing (`_only`)."""
+        if not several:
+            return every
+        account = accounts.account_of(show)
+        if account is None:
+            return every
+        return [w for w in every if (w.ws.connection_id or first) == account]
+
     made: list[int] = []
     for show_id in [s.id for s in recordings]:
         for _ in range(MAX_SPLITS):
             try:
                 with db.session.begin_nested():
                     show = db.session.get(Show, show_id)
-                    d = decide(show, windows) if show is not None else None
+                    d = decide(show, windows_for(show)) if show is not None else None
                     part = split(show, d) if d is not None else None
             except Blocked as e:
                 _flag(db.session.get(Show, show_id), str(e))

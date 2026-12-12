@@ -410,6 +410,23 @@ class WhatnotClient:
         return self.get(f"/reports/{report_id}") or {}
 
 
+def _token_of(conn) -> str:
+    """The token for this account (`tokens.token_for`), asking the database at most once
+    whether it is the shop's first account and whether the shop holds others."""
+    from . import connection, tokens
+
+    place: list[tuple[bool, bool]] = []
+
+    def standing() -> tuple[bool, bool]:
+        if not place:
+            place.append(connection.standing(conn))
+        return place[0]
+
+    return tokens.token_for(
+        conn.seller_id, first=lambda: standing()[0], shared=lambda: standing()[1]
+    )
+
+
 def client_for(conn) -> WhatnotClient:
     """The client of one Whatnot account (a `WhatnotConnection`), or NotConnected /
     NotConfigured. Paced by that seller's shared budget. Take the account from the row being
@@ -417,27 +434,44 @@ def client_for(conn) -> WhatnotClient:
     the shop's accounts, never "the shop's": with several accounts the wrong token reads the
     other seller's object as missing.
 
-    A shop id is still accepted, for a shop with one account and for tests: it means that
-    shop's first active account (`connection.active`)."""
+    The token is that account's (`tokens.token_for`: TokenMissing when the server has none
+    for it). A shop id is still accepted for a shop with ONE account (tests, mostly): it
+    means that account. With several it is refused: "the shop's" token reads only one of
+    them, and the other seller's objects would read as missing."""
     from . import connection, throttle
 
     if isinstance(conn, int):
-        conn = connection.active(conn)
+        accounts = connection.all_active(conn)
+        if len(accounts) > 1:
+            raise RuntimeError(
+                "client_for(shop id) with several Whatnot accounts: take the account from the "
+                "row being read or the job's payload"
+            )
+        conn = accounts[0] if accounts else None
     if conn is None or not conn.active:
         raise NotConnected()
     # Worked out once: a row read after a commit would cost a query per request.
     key = throttle.budget_key(conn)
-    return make_client(throttle=lambda: throttle.acquire(key), connection_id=conn.id)
+    connection_id = conn.id
+    return make_client(
+        token=_token_of(conn),
+        throttle=lambda: throttle.acquire(key),
+        connection_id=connection_id,
+    )
 
 
 def make_client(
-    *, throttle: Callable[[], None] | None = None, connection_id: int | None = None
+    *,
+    token: str | None = None,
+    throttle: Callable[[], None] | None = None,
+    connection_id: int | None = None,
 ) -> WhatnotClient:
-    """A client on the server's token. In tests there is no way to the real API: a test
-    installs a fake transport (`app.config["WHATNOT_TRANSPORT"]`) or the call fails."""
+    """A client on one of the server's tokens (the plain `WHATNOT_API_TOKEN` when none is
+    named). In tests there is no way to the real API: a test installs a fake transport
+    (`app.config["WHATNOT_TRANSPORT"]`) or the call fails."""
     from flask import current_app
 
-    token = current_app.config.get("WHATNOT_API_TOKEN") or ""
+    token = token or current_app.config.get("WHATNOT_API_TOKEN") or ""
     transport = current_app.config.get("WHATNOT_TRANSPORT")
     if transport is None and current_app.config.get("TESTING"):
         raise RuntimeError("a test tried to reach Whatnot: install a FakeWhatnot transport")

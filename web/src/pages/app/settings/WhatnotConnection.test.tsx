@@ -159,3 +159,58 @@ test('Settings says how many recordings are of shows on another Whatnot account'
     '3 recent recordings are of shows on another Whatnot account than the one Sales Ops reads (@think_electronics)',
   )
 })
+
+test('the owner adds a second Whatnot account and sets its own way with orders', async () => {
+  const two: WhatnotStatus = {
+    ...connected,
+    accounts: [
+      { id: 1, username: 'think_electronics', main: true, connected: true, problem: null, ordersMode: 'shadow', lastCheckedAt: null },
+      { id: 2, username: 'second_made_up', main: false, connected: true, problem: null, ordersMode: 'shadow', lastCheckedAt: null },
+    ],
+  }
+  const calls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return new Response(JSON.stringify({ token: 't' }))
+      calls.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`.trim())
+      const body =
+        url === '/api/whatnot/accounts/available'
+          ? { accounts: [{ key: 'k1', username: 'second_made_up' }] }
+          : init?.method === 'POST' && url === '/api/whatnot/accounts'
+            ? two
+            : { ...connected, accounts: [two.accounts![0]] }
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <WhatnotConnection manage />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(await screen.findByTestId('whatnot-account-add'))
+  fireEvent.click(await screen.findByTestId('whatnot-account-connect'))
+  await waitFor(() => expect(calls).toContain('POST /api/whatnot/accounts {"key":"k1"}'))
+  const row = await screen.findByTestId('whatnot-account')
+  expect(row.textContent).toContain('@second_made_up')
+  fireEvent.change(screen.getByTestId('whatnot-account-mode'), { target: { value: 'auto' } })
+  await waitFor(() => expect(calls).toContain('PATCH /api/whatnot/settings {"connectionId":2,"ordersMode":"auto"}'))
+})
+
+test('staff see the other accounts but cannot add or remove one', async () => {
+  open(
+    {
+      ...connected,
+      accounts: [
+        { id: 1, username: 'think_electronics', main: true, connected: true, problem: null, ordersMode: 'shadow', lastCheckedAt: null },
+        { id: 2, username: 'second_made_up', main: false, connected: true, problem: 'token_missing', ordersMode: 'shadow', lastCheckedAt: null },
+      ],
+    },
+    false,
+  )
+  const row = await screen.findByTestId('whatnot-account')
+  expect(row.textContent).toContain('@second_made_up')
+  expect(screen.queryByTestId('whatnot-account-add')).toBeNull()
+  expect(screen.queryByTestId('whatnot-account-remove')).toBeNull()
+  expect((screen.getByTestId('whatnot-account-mode') as HTMLSelectElement).disabled).toBe(true)
+})

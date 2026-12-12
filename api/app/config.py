@@ -4,13 +4,16 @@ DATABASE_URL is required. There is deliberately no default: a missing value
 must fail loudly rather than quietly point at some other database.
 """
 
+import logging
 import os
+import re
 from datetime import timedelta
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
+_log = logging.getLogger(__name__)
 
 
 class ConfigError(RuntimeError):
@@ -29,6 +32,33 @@ MAX_BODY_BYTES = 8 * 1024 * 1024
 
 def is_dev(app_env: str | None) -> bool:
     return app_env in DEV_ENVS
+
+
+#: The plain variable (WHATNOT_API_TOKEN) is the slot of this name.
+MAIN_SLOT = "MAIN"
+_SLOT = re.compile(r"[A-Z0-9]{1,20}")
+
+
+def named_slots(prefix: str, environ=None) -> dict[str, str]:
+    """`<prefix>_<NAME>` variables, by NAME (sorted). A name that is not 1-20 capital letters
+    or digits, an empty value, or `<prefix>_MAIN` (it would be the plain variable's twin) is
+    skipped with a warning that names the variable, never its value."""
+    environ = os.environ if environ is None else environ
+    out: dict[str, str] = {}
+    for key in sorted(environ):
+        if not key.startswith(prefix + "_"):
+            continue
+        name = key[len(prefix) + 1 :]
+        value = (environ.get(key) or "").strip()
+        if not _SLOT.fullmatch(name):
+            _log.warning("%s: not a Whatnot account name (capital letters and digits only)", key)
+        elif name == MAIN_SLOT:
+            _log.warning("%s is the same account as %s: skipped", key, prefix)
+        elif not value:
+            _log.warning("%s is empty: skipped", key)
+        else:
+            out[name] = value
+    return out
 
 
 def db_host(url: str) -> str:
@@ -94,6 +124,12 @@ class Config:
         self.WHATNOT_WEBHOOK_SECRET = (
             "" if testing else os.environ.get("WHATNOT_WEBHOOK_SECRET", "").strip()
         )
+        # A shop can sell on several Whatnot accounts: each further account's token is its
+        # own variable, WHATNOT_API_TOKEN_<NAME> (and its signing secret
+        # WHATNOT_WEBHOOK_SECRET_<NAME>). The name is only a label: the account a token belongs
+        # to is asked of Whatnot (services/whatnot/tokens.py), never read off the name.
+        self.WHATNOT_API_TOKENS = {} if testing else named_slots("WHATNOT_API_TOKEN")
+        self.WHATNOT_WEBHOOK_SECRETS = {} if testing else named_slots("WHATNOT_WEBHOOK_SECRET")
         # WHATNOT_API=fake: an in-memory Whatnot (services/whatnot/fake.py) for local work
         # and the browser tests, like AI_PROVIDER=fake. Never in production.
         self.WHATNOT_FAKE = os.environ.get("WHATNOT_API", "").strip().lower() == "fake"

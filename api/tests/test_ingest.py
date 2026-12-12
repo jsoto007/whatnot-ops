@@ -223,7 +223,7 @@ def with_channel(rows, channel, **kw):
     return b
 
 
-def connect_shop(app, device, username=OWN, *, disconnected=False):
+def connect_shop(app, device, username=OWN, *, disconnected=False, seller_id="900001"):
     from datetime import datetime
 
     from app.models import WhatnotConnection
@@ -233,7 +233,7 @@ def connect_shop(app, device, username=OWN, *, disconnected=False):
         db.session.add(
             WhatnotConnection(
                 organization_id=org_id,
-                seller_id="900001",
+                seller_id=seller_id,
                 username=username,
                 disconnected_at=datetime.now(UTC) if disconnected else None,
             )
@@ -302,6 +302,33 @@ def test_the_shops_own_channel_is_accepted_whatever_its_case(client, app, device
     assert r.status_code == 200 and r.get_json()["accepted"] == 1
     with app.app_context():
         assert db.session.get(Device, device[0]).other_channel_lines == 0
+
+
+SECOND = "Cedar_Cards_Demo"  # a second account of the same shop (made up)
+
+
+def test_every_connected_account_of_the_shop_is_its_own_channel(client, app, device, auth):
+    """One shop selling on two Whatnot accounts: chat from either account's show is the
+    shop's own; a third seller's is still refused."""
+    connect_shop(app, device)
+    connect_shop(app, device, SECOND, seller_id="900002")
+    for seq, channel in ((1, OWN), (2, "@cedar_cards_DEMO")):
+        sid = f"2026-10-19T2{seq}:00:00.000Z"  # two shows, one per account
+        b = with_channel([row(seq, show=sid)], channel, show=sid)
+        r = client.post("/api/ingest", json=b, headers=auth)
+        assert r.status_code == 200 and r.get_json()["accepted"] == 1, channel
+    r = client.post("/api/ingest", json=with_channel([row(3)], OTHER), headers=auth)
+    assert r.status_code == 422
+    with app.app_context():
+        assert sorted(db.session.scalars(select(Show.channel))) == [OWN, "cedar_cards_DEMO"]
+        assert db.session.get(Device, device[0]).other_channel_lines == 1
+
+
+def test_a_disconnected_second_account_is_no_longer_the_shops_channel(client, app, device, auth):
+    connect_shop(app, device)
+    connect_shop(app, device, SECOND, seller_id="900002", disconnected=True)
+    r = client.post("/api/ingest", json=with_channel([row(1)], SECOND), headers=auth)
+    assert r.status_code == 422
 
 
 def test_a_batch_that_names_no_channel_is_accepted_as_before(client, app, device, auth):

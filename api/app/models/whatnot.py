@@ -28,10 +28,8 @@ class WhatnotConnection(db.Model):
     makes webhook deliveries for the seller fall on the floor."""
 
     __tablename__ = "whatnot_connections"
-    __table_args__ = (
-        UniqueConstraint("organization_id", name="uq_whatnot_connections_org"),
-        UniqueConstraint("seller_id", name="uq_whatnot_connections_seller"),
-    )
+    # Several per shop (one per Whatnot account it sells on); a seller belongs to one shop.
+    __table_args__ = (UniqueConstraint("seller_id", name="uq_whatnot_connections_seller"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), nullable=False)
@@ -109,7 +107,6 @@ class WhatnotSyncState(db.Model):
 
     __tablename__ = "whatnot_sync_state"
     __table_args__ = (
-        UniqueConstraint("organization_id", "resource", name="uq_whatnot_sync_org_resource"),
         UniqueConstraint(
             "organization_id",
             "connection_id",

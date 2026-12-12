@@ -88,6 +88,12 @@ def money(app, shop, days=30):
         return dashboard.whatnot_money(shop["org"], days=days)
 
 
+def cid(app):
+    """The test shop's one Whatnot account."""
+    with app.app_context():
+        return db.session.scalar(select(WhatnotConnection.id))
+
+
 def jobs_of(app, kind):
     with app.app_context():
         return db.session.scalars(select(Job).where(Job.kind == kind).order_by(Job.id)).all()
@@ -245,7 +251,8 @@ def test_a_slice_ends_at_its_budget_and_the_job_asks_for_the_next_one(app, shop,
     _, counts, _ = state(app, shop)
     assert counts["complete"] is False
     [nxt] = jobs_of(app, KIND)  # the next slice, queued by the one that just ended
-    assert nxt.status.value == "queued" and nxt.dedupe_key == f"{KIND}:{shop['org']}"
+    # Keyed by the account (each has its own run).
+    assert nxt.status.value == "queued" and nxt.dedupe_key == f"{KIND}:{shop['org']}:{cid(app)}"
     ran = drain(app)  # each slice queues the next until the floor is reached
     assert ran and all(status == "done" for _, status in ran)
     assert stored(app) == 35
@@ -442,7 +449,8 @@ def test_the_timer_queues_it_once_and_not_again_after_it_completed(app, shop):
     timer(app, shop)
     timer(app, shop)  # the next pass, before the worker has started it
     [first] = jobs_of(app, KIND)
-    assert first.status.value == "queued" and first.payload == {"org_id": shop["org"]}
+    assert first.status.value == "queued"
+    assert first.payload == {"org_id": shop["org"], "connection_id": cid(app)}
 
     ran = drain(app)
     assert (KIND, "done") in ran and stored(app) == 5

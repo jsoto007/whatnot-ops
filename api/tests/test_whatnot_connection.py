@@ -33,6 +33,7 @@ def test_the_owner_connects_the_shop_and_sees_who_it_is(app, client, world, sign
         "ordersMode": "shadow",
         "webhooks": {"configured": False, "url": None, "lastEventAt": None},
         "sync": [],
+        "accounts": [],
     }
     r = client.post("/api/whatnot/connect", headers=h)
     assert r.status_code == 200

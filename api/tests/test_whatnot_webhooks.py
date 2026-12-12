@@ -267,12 +267,14 @@ def test_a_handler_that_fails_is_retried_by_the_queue_and_then_done(
 def test_a_rejected_token_settles_the_event_and_flags_the_connection(
     app, client, connected, monkeypatch
 ):
-    from app.services.whatnot import Unauthorized
+    from app.services.whatnot import Unauthorized, connection
 
     def rejected(event):
         raise Unauthorized()
 
     monkeypatch.setitem(webhooks.HANDLERS, "orders.created", rejected)
+    # Whatnot refuses the token for good: asked "who am I" again, it refuses that too.
+    monkeypatch.setattr(connection, "_token_still_works", lambda org_id, cid: False)
     deliver(client)
     with app.app_context():
         e = db.session.scalar(select(WhatnotEvent))

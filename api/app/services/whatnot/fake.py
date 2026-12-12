@@ -42,7 +42,17 @@ def money(cents: int | None, currency: str = "USD") -> dict | None:
 
 
 class FakeWhatnot:
-    def __init__(self, *, seller_id: str = "1234567", username: str = "host_shop"):
+    """One seller's Whatnot. `token` is the only one it accepts; `ids` is shared between the
+    sellers of one `FakePlatform` (Whatnot's ids are platform-wide)."""
+
+    def __init__(
+        self,
+        *,
+        seller_id: str = "1234567",
+        username: str = "host_shop",
+        token: str = TOKEN,
+        ids=None,
+    ):
         self.seller = {
             "id": seller_id,
             "username": username,
@@ -52,7 +62,7 @@ class FakeWhatnot:
             "country_code": "US",
             "can_go_live": True,
         }
-        self.token = TOKEN
+        self.token = token
         self.scopes: set[str] | None = None  # None: every scope
         self.shows: dict[str, dict] = {}
         self.orders: dict[str, dict] = {}
@@ -70,7 +80,7 @@ class FakeWhatnot:
         self.cancelled: list[tuple[str, str]] = []
         self.calls: list[tuple[str, str]] = []  # (method, path) of every attempt
         self.page_size_cap = 50
-        self._ids = itertools.count(1000000001)
+        self._ids = ids if ids is not None else itertools.count(1000000001)
         self._clock = datetime(2026, 11, 8, 2, 0, tzinfo=UTC)
         self._failures: deque[Response] = deque()
 
@@ -676,6 +686,37 @@ class FakeWhatnot:
         return self._page(rows, params)
 
 
+class FakePlatform:
+    """Several sellers on one Whatnot, each behind its own token: a request goes to the
+    seller whose token it carries (an unknown token is refused), and asking one seller for
+    another's object is a 404, as on the real API (a token reads only its own seller). Ids
+    come from one counter, so they never repeat across sellers."""
+
+    def __init__(self, *sellers: dict):
+        ids = itertools.count(1000000001)
+        self.sellers = [FakeWhatnot(ids=ids, **seller) for seller in sellers]
+        self.calls: list[tuple[str, str, str]] = []  # (seller id, method, path)
+
+    def __getitem__(self, i: int) -> FakeWhatnot:
+        return self.sellers[i]
+
+    def transport(
+        self, method: str, url: str, *, headers: dict, params: dict | None, json
+    ) -> Response:
+        for fake in self.sellers:
+            if headers.get("Authorization") == f"Bearer {fake.token}":
+                path = urlsplit(url).path.split("/seller-api/rest/v2", 1)[-1] or "/"
+                self.calls.append((fake.seller["id"], method, path))
+                return fake.transport(method, url, headers=headers, params=params, json=json)
+        return FakeWhatnot._problem(401, "unauthenticated")
+
+    def fetch(self, url: str) -> bytes:
+        for fake in self.sellers:
+            if url in fake.report_files:
+                return fake.fetch(url)
+        return label_pdf(url)
+
+
 def label_pdf(url: str) -> bytes:
     """A one-page PDF standing in for a label, for the browser tests and local work."""
     text = b"BT /F1 18 Tf 40 100 Td (Test label) Tj ET"
@@ -712,7 +753,7 @@ LEDGER_COLUMNS = (
 ).split(",")
 
 
-def ledger_csv(rows: list[dict]) -> str:
+def ledger_csv(rows: list[dict], *, seller_id: str = "1234567") -> str:
     """A financial report as Whatnot documents it (the columns on developers.whatnot.com
     /reports, read 2026-11-10). Each row gives only the columns it cares about."""
     import csv
@@ -722,5 +763,5 @@ def ledger_csv(rows: list[dict]) -> str:
     writer = csv.DictWriter(out, fieldnames=LEDGER_COLUMNS)
     writer.writeheader()
     for row in rows:
-        writer.writerow({"transaction_currency": "USD", "seller_id": "1234567", **row})
+        writer.writerow({"transaction_currency": "USD", "seller_id": seller_id, **row})
     return out.getvalue()
