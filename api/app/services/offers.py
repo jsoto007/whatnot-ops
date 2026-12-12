@@ -2,7 +2,8 @@
 
 A win holds one product unless an offer says more. An offer is said in chat by the host or
 by a moderator the shop trusts ("#45 is two for one", "#45 bogo": `rules.offer`), before or
-after the lot is won, for that show only. A person can also set the count on one sale.
+after the lot is won, for that show only, or by the listing's own title ("BOGO - Choose 1 &
+We Choose 1 For You": `rules.title_offer`). A person can also set the count on one sale.
 
 Chat is typed by anyone watching: a viewer's line never sets an offer. Only the host's name
 and the names on the shop's list count, compared as plain ASCII (a look-alike is nobody).
@@ -81,10 +82,15 @@ def of_show(show_ids: list[int], org: Organization, until=None) -> dict[int, int
 
 def allowed(sale: Sale, offers: dict[int, int]) -> int:
     """How many products this win may hold: what a person set on it (one included: it
-    overrules an offer typed in chat), else what an offer says for its lot, else one."""
+    overrules an offer typed in chat), else what the host's latest word on its lot says
+    (which can take a title's offer back: "#45 is not bogo"), else what its listing title
+    opens with ("BOGO - Choose 1 & We Choose 1 For You": `rules.title_offer`), else one."""
     if sale.products_allowed is not None:
         return sale.products_allowed
-    return offers.get(sale_chat.lot_of(sale), 1)
+    lot = sale_chat.lot_of(sale)
+    if lot in offers:
+        return offers[lot]
+    return rules.title_offer(sale.item_text) or 1
 
 
 def set_allowed(sale: Sale, count) -> int | None:

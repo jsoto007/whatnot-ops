@@ -105,6 +105,12 @@ def lot_label(item: str, auction_type_: str = "") -> str:
 _CHOICE = re.compile(r"^(?:choose|pick)\b.{0,60}#\s?\d{1,6}[\s!.]*$", re.I)
 
 
+# "bogo", "buy one get one", "b1g1": two products for one win.
+_BOGO_WORDS = r"(?:bogo|b1g1|buy\s+(?:one|1),?\s+get\s+(?:one|1)(?:\s+free)?)"
+# How many products a written number says ("two for one"); "2" is read as a digit.
+_COUNT = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+OFFER_MAX = 6
+
 # Stricter than _CHOICE, for skipping paid AI checks: the title must say the winner chooses
 # ("CHOOSE ANY…", "pick your…", "YOUR CHOICE #5", "buyer's choice"), so a product named
 # "Pick-Up Sticks #3" or "Pick 6 scratch card #3" is not taken for one.
@@ -113,11 +119,37 @@ _PICK_YOUR_OWN = re.compile(
     r"|(?:your|buyer'?s|buyers|winner'?s|winners)\s+choice\b)",
     re.I,
 )
+# An offer said at the start of a listing title: "BOGO - Choose 1 & We Choose 1 For You",
+# "Buy one get one: pick any", "2 for 1 | Your choice #4". What follows it is read as a title.
+_TITLE_OFFER = re.compile(
+    r"^\s*(?:"
+    + _BOGO_WORDS
+    + r"|(?P<n>[2-6]|two|three|four|five|six)\s*-?\s*for\s*-?\s*(?:1|one))\b"
+    r"(?!\s*[.,]\s*\d|\s*(?:[$£€]|usd\b|dollars?\b|bucks?\b|cents?\b|each\b))"
+    r"[\s!:|/–—-]*",
+    re.I,
+)
+
+
+def title_offer(item: str) -> int | None:
+    """How many products a listing title says its win holds, when it opens with an offer
+    ("BOGO - Choose 1 & We Choose 1 For You" → 2, "3 for 1 …" → 3); None otherwise. A
+    listing title is the shop's own words on Whatnot, never a viewer's."""
+    m = _TITLE_OFFER.match(item or "")
+    if not m:
+        return None
+    word = (m["n"] or "").lower()
+    return min(_COUNT.get(word) or int(word), OFFER_MAX) if word else 2
 
 
 def is_choice_title(item: str) -> bool:
-    """A pick-your-own listing: the title itself says the winner chooses the product."""
-    return bool(_PICK_YOUR_OWN.match((item or "").strip()))
+    """A pick-your-own listing: the title itself says the winner chooses the product, after
+    any offer it opens with ("BOGO - Choose 1 & We Choose 1 For You")."""
+    t = (item or "").strip()
+    m = _TITLE_OFFER.match(t)
+    if m and m.end() < len(t):
+        t = t[m.end() :]
+    return bool(_PICK_YOUR_OWN.match(t))
 
 
 def is_lot_title(item: str) -> bool:
@@ -137,7 +169,6 @@ def lot_number(item: str) -> int | None:
 _LOT_REF = re.compile(rf"\b{_LOT_WORDS}\s*#?\s*(\d{{1,6}})\b|#\s?(\d{{1,6}})\b", re.I)
 
 
-_COUNT = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 # "2 for 1", never a price: "2 for 1.50", "2 for 1 dollar", "2 for 1 USD".
 _N_FOR_1 = (
     r"(?P<{n}>[2-6]|two|three|four|five|six)\s*-?\s*for\s*-?\s*(?:1|one)\b"
@@ -177,7 +208,6 @@ _OFFER_ELSEWHERE = re.compile(
     r"then|later|soon|previous|last|congrats|congratulations|thanks|thank)\b",
     re.I,
 )
-OFFER_MAX = 6
 # "#45 is not bogo", "no bogo on #45": the lot goes back to one product.
 _OFFER_OFF = re.compile(r"\b(?:no|not|isn['’]?t|ain['’]?t|never|without|cancel(?:led|ed)?)\b", re.I)
 
