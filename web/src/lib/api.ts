@@ -702,6 +702,23 @@ export interface WhatnotStatus {
   sync: { resource: string; lastOkAt: string | null; failing: boolean }[]
   /** Recent recordings of shows another Whatnot account than the connected one went live on. */
   otherAccountRecordings?: number
+  /** Every account of the shop: the main one first, then the others that are connected. */
+  accounts?: WhatnotAccount[]
+}
+/** One of the shop's Whatnot accounts (Settings → Whatnot). */
+export interface WhatnotAccount {
+  id: number
+  username: string
+  main: boolean
+  connected: boolean
+  problem: WhatnotProblem | null
+  ordersMode: 'shadow' | 'auto'
+  lastCheckedAt: string | null
+}
+/** GET /api/whatnot/accounts/available: an account the server holds a token for, not connected. */
+export interface WhatnotAccountOffer {
+  key: string
+  username: string
 }
 export interface Overview {
   shows: ShowTiles[]

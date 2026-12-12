@@ -63,6 +63,34 @@ def disconnect():
     return jsonify(connection.status(g.u.organization_id))
 
 
+@bp.get("/accounts/available")
+@require("whatnot.manage")
+def accounts_available():
+    """The Whatnot accounts the server holds a token for that the shop has not connected."""
+    ratelimit.per_user("whatnot-check", g.u.id, CHECKS_PER_10_MIN, 600)
+    return jsonify({"accounts": connection.available(g.u.organization_id)})
+
+
+@bp.post("/accounts")
+@require("whatnot.manage")
+def add_account():
+    ratelimit.per_user("whatnot-check", g.u.id, CHECKS_PER_10_MIN, 600)
+    key = (request.get_json(silent=True) or {}).get("key")
+    if not isinstance(key, str) or not key.strip() or len(key) > 64:
+        return jsonify({"error": "choose the Whatnot account to connect"}), 400
+    connection.add_account(g.u.organization, g.u, key.strip())
+    db.session.commit()
+    return jsonify(connection.status(g.u.organization_id))
+
+
+@bp.delete("/accounts/<int:connection_id>")
+@require("whatnot.manage")
+def remove_account(connection_id: int):
+    connection.remove_account(g.u.organization, g.u, connection_id)
+    db.session.commit()
+    return jsonify(connection.status(g.u.organization_id))
+
+
 @bp.post("/check")
 @require("whatnot.view")
 def check():
@@ -85,11 +113,20 @@ def check():
 @bp.patch("/settings")
 @require("whatnot.manage")
 def settings():
-    """ordersMode: "shadow" (compare; a person applies) or "auto" (apply as they arrive)."""
-    conn = connection.active(g.u.organization_id)
+    """ordersMode: "shadow" (compare; a person applies) or "auto" (apply as they arrive),
+    for one account (`connectionId`; none named: the shop's main account)."""
+    body = request.get_json(silent=True) or {}
+    cid = body.get("connectionId")
+    if cid is not None and (not isinstance(cid, int) or isinstance(cid, bool)):
+        return jsonify({"error": "choose the Whatnot account"}), 400
+    conn = (
+        connection.of_id(g.u.organization_id, cid)
+        if cid is not None
+        else connection.active(g.u.organization_id)
+    )
     if conn is None:
         return jsonify({"error": "Connect the shop to Whatnot first."}), 409
-    mode = (request.get_json(silent=True) or {}).get("ordersMode")
+    mode = body.get("ordersMode")
     if mode not in ("shadow", "auto"):
         return jsonify({"error": "choose how Whatnot's orders are used"}), 400
     if conn.orders_mode != mode:
@@ -102,7 +139,7 @@ def settings():
             user=g.u,
             target_type="organization",
             target_id=g.u.organization_id,
-            details={"mode": mode},
+            details={"mode": mode, "username": conn.username},
         )
     db.session.commit()
     return jsonify(connection.status(g.u.organization_id))

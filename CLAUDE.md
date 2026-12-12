@@ -429,8 +429,18 @@ commands.
   write is retried only when safe). **One shop is heading for several Whatnot accounts**
   (Javier's call 2026-12-10: one owner, one inventory, one team, shows on two accounts;
   design in claude-reports/Whatnot-Multi-Account). Migration 0047 dropped the one-account
-  keys, so a shop may hold several `WhatnotConnection` rows, but connecting a second one is
-  not offered until chat, recordings and sales are kept per account and Settings names them.
+  keys, so a shop may hold several `WhatnotConnection` rows. The owner connects the first
+  with `connection.connect` and each further one in Settings → Whatnot → "Other Whatnot
+  accounts" (`connection.available` / `add_account` / `remove_account`): only accounts the
+  server holds a token for are offered, by handle and an opaque key (never a token, a
+  setting's name or Whatnot's seller id); a new one starts in "Compare only" and each has
+  its own `orders_mode` (`PATCH /api/whatnot/settings` with `connectionId`). **A show's
+  account** is `whatnot/accounts.account_of` (its Whatnot show, its page address, the
+  channel the laptop read, the only account); every shop-wide "same win" lookup
+  (`claim_order_sale`, `_declined_win`, `_player_sales_near`, `_same_win_elsewhere`,
+  `orders._unclaimed_win`) keeps to it through `accounts.same_account`, the clock ties a
+  recording only within its account (`sync.link_recordings`), and a split reads only its
+  account's shows. A one-account shop is unchanged.
   The client comes from the ROW, never from the shop: `client_for(conn)` with the
   account from `connection.of_row(row)` (an event, a shipment), `for_payload(payload)` (a
   job; none named = the shop's first) or the loop over `all_active`; with the wrong

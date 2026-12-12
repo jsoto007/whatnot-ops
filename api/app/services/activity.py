@@ -620,6 +620,14 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
         "Disconnected the shop from Whatnot",
         lambda d, t: f"Disconnected the shop from Whatnot (@{d['username']})",
     ),
+    "whatnot.account_added": (
+        "Connected another Whatnot account",
+        lambda d, t: f"Connected another Whatnot account to the shop: @{d['username']}",
+    ),
+    "whatnot.account_removed": (
+        "Disconnected a Whatnot account",
+        lambda d, t: f"Disconnected the Whatnot account @{d['username']} from the shop",
+    ),
     "picks.read": (
         "Read the winners' picks after a show",
         lambda d, t: (

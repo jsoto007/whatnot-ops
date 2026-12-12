@@ -487,6 +487,149 @@ def connect(org: Organization, user: User) -> WhatnotConnection:
     return conn
 
 
+def _who_slot(name: str, token: str) -> dict | None:
+    """Who one of the server's tokens belongs to (asked of Whatnot), or None when Whatnot
+    refuses it or cannot answer now. Only the slot's name is ever logged."""
+    budget = f"whatnot-out:slot:{name}"
+    client = make_client(token=token, throttle=lambda: acquire(budget))
+    try:
+        me = client.me()
+    except WhatnotError as e:
+        log.warning("whatnot: could not tell whose token slot %s is: %s", name, e.problem)
+        return None
+    seller_id = me.get("id")
+    if not isinstance(seller_id, str | int) or not str(seller_id).strip():
+        return None
+    return {
+        "seller_id": str(seller_id).strip()[:32],
+        "username": (text.clean(str(me.get("username") or "")) or "")[:80],
+        "currency": (str(me.get("seller_currency") or "USD"))[:3].upper(),
+    }
+
+
+def _held_elsewhere(org_id: int, seller_id: str) -> bool:
+    return (
+        db.session.scalar(
+            select(WhatnotConnection.id).where(
+                WhatnotConnection.seller_id == seller_id,
+                WhatnotConnection.organization_id != org_id,
+            )
+        )
+        is not None
+    )
+
+
+def _offer_key(org_id: int, seller_id: str) -> str:
+    """What the page sends back to name an offered account: not Whatnot's seller id."""
+    import hashlib
+
+    return hashlib.sha256(f"account:{org_id}:{seller_id}".encode()).hexdigest()[:20]
+
+
+def available(org_id: int) -> list[dict]:
+    """The Whatnot accounts the server holds a token for that this shop has not connected:
+    what "Add another Whatnot account" offers (design Q3: owners add accounts). One call to
+    Whatnot per token. Only the account's handle and id leave here, never a token or the
+    name of a setting."""
+    from .tokens import slots
+
+    held = {c.seller_id for c in all_active(org_id)}
+    out: dict[str, dict] = {}
+    for name, token in slots().items():
+        who = _who_slot(name, token)
+        if who is None or who["seller_id"] in held or who["seller_id"] in out:
+            continue
+        if _held_elsewhere(org_id, who["seller_id"]):
+            continue
+        out[who["seller_id"]] = {
+            "key": _offer_key(org_id, who["seller_id"]),
+            "username": who["username"],
+        }
+    return sorted(out.values(), key=lambda a: a["username"].lower())
+
+
+def add_account(org: Organization, user: User, key: str) -> WhatnotConnection:
+    """Connect another of the shop's Whatnot accounts, read with its own token. It starts in
+    "compare only" (design Q2): its orders are applied only once an owner chooses so for
+    that account. The shop's first account is connected with `connect`."""
+    from .tokens import slots
+
+    if not configured():
+        raise NotConfigured()
+    if active(org.id) is None:
+        raise ConnectionError("Connect the shop's main Whatnot account first.")
+    who = None
+    for name, token in slots().items():
+        found = _who_slot(name, token)
+        if found is not None and _offer_key(org.id, found["seller_id"]) == key:
+            who = found
+            break
+    if who is None:
+        raise ConnectionError(
+            "The server has no working access token for that Whatnot account. Ask your developer."
+        )
+    seller_id = who["seller_id"]
+    if _held_elsewhere(org.id, seller_id):
+        raise ConnectionError("That Whatnot account is already connected to another shop here.")
+    conn = db.session.scalar(
+        select(WhatnotConnection)
+        .where(
+            WhatnotConnection.organization_id == org.id,
+            WhatnotConnection.seller_id == seller_id,
+        )
+        .with_for_update()
+    )
+    if conn is not None and conn.active:
+        raise ConnectionError(f"@{conn.username} is already connected to this shop.")
+    now = datetime.now(UTC)
+    if conn is None:
+        conn = WhatnotConnection(organization_id=org.id, seller_id=seller_id)
+        db.session.add(conn)
+    conn.username, conn.currency = who["username"], who["currency"]
+    conn.connected_by_id, conn.connected_at, conn.disconnected_at = user.id, now, None
+    if conn.orders_mode is None:
+        conn.orders_mode = "shadow"
+    note_ok(conn)
+    audit.record(
+        org.id,
+        "whatnot.account_added",
+        user=user,
+        target_type="organization",
+        target_id=org.id,
+        details={"username": who["username"]},
+    )
+    db.session.flush()
+    from .. import jobs
+
+    jobs.enqueue(
+        "whatnot_sync",
+        {"org_id": org.id, "connection_id": conn.id},
+        org_id=org.id,
+        dedupe_key=f"whatnot_sync:{org.id}:{conn.id}",
+    )
+    return conn
+
+
+def remove_account(org: Organization, user: User, connection_id: int) -> None:
+    """Disconnect one of the shop's further accounts (the first is disconnected with
+    `disconnect`). What it read stays: its shows, orders and parcels are the shop's
+    record."""
+    conn = of_id(org.id, connection_id)
+    if conn is None:
+        return
+    if is_first(conn):
+        raise ConnectionError("Disconnect the shop's main Whatnot account from above.")
+    conn.disconnected_at = datetime.now(UTC)
+    audit.record(
+        org.id,
+        "whatnot.account_removed",
+        user=user,
+        target_type="organization",
+        target_id=org.id,
+        details={"username": conn.username},
+    )
+
+
 def disconnect(org: Organization, user: User) -> None:
     conn = active(org.id)
     if conn is None:
@@ -606,6 +749,27 @@ def status(org_id: int) -> dict:
             else None,
         },
         "sync": [],
+        # Every account of the shop (design part 4): the first is the one above; the others
+        # were added with `add_account`. A disconnected further account is left out.
+        "accounts": [
+            {
+                "id": c.id,
+                "username": c.username,
+                "main": i == 0,
+                "connected": c.active,
+                "problem": c.problem if c.active else None,
+                "ordersMode": c.orders_mode,
+                "lastCheckedAt": c.last_checked_at.isoformat() if c.last_checked_at else None,
+            }
+            for i, c in enumerate(
+                db.session.scalars(
+                    select(WhatnotConnection)
+                    .where(WhatnotConnection.organization_id == org_id)
+                    .order_by(WhatnotConnection.id)
+                )
+            )
+            if i == 0 or c.active
+        ],
     }
     if connected:
         rows = db.session.scalars(
