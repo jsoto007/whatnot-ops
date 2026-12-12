@@ -90,6 +90,9 @@ OFF, UNCONFIRMED, CLOCK, DOUBT = "off", "unconfirmed", "clock", "doubt"
 NEAR, UNCLEAR = "near", "unclear"
 # The win may hold more products than the winner picked ("picked 1 of 2").
 SHORT = "short"
+# The product comes in several colours and the winner's pick line named none of them
+# (services/shelves.py, "colours"): a person picks the colour.
+COLOUR = "colour"
 # A line this close before a win was recorded may be about that win: Whatnot stamps an order
 # some seconds after the hammer, and a laptop counts as in step up to 15 seconds slow.
 NEAR_WINDOW = timedelta(seconds=30)
@@ -169,12 +172,13 @@ _WORD = re.compile(r"[a-z0-9']+")
 MAX_OTHER_WORDS = 1
 
 
-def _reads_as_pick(body: str, spots: list[str]) -> bool:
+def _reads_as_pick(body: str, spots: list[str], colour_words: set[str] = frozenset()) -> bool:
     """Whether a line that names a spot is a pick, not chatter that happens to hold a
     letter and a number ("can u ship it b4 friday", "is the i7 any good"). A pick line is
     the spot with little else: after the spot, any lot number and a few filler words are
     set aside, at most one word is left, and it does not point at one of several wins
-    ("the first one"). A question ("is B4 still there?") is not a pick either."""
+    ("the first one"). A question ("is B4 still there?") is not a pick either. The colours of
+    the products on those spots are set aside too ("B4 pink", "B4 light blue please")."""
     if "?" in (body or ""):
         return False
     words = _WORD.findall((body or "").lower().replace("’", "'"))
@@ -183,20 +187,26 @@ def _reads_as_pick(body: str, spots: list[str]) -> bool:
         for w in words
         if not w.isdigit() and (shelves._spot(w) or "") not in spots
     ]
-    left = [w for w in left if w and w not in _FILLER]
+    left = [w for w in left if w and w not in _FILLER and w not in colour_words]
     return not (set(left) & _POINTING) and len(left) <= MAX_OTHER_WORDS
 
 
 def _final(
-    wins: list[tuple[datetime, Sale]], lines: list, layout: dict, room: dict[int, int] | None = None
+    wins: list[tuple[datetime, Sale]],
+    lines: list,
+    layout: dict,
+    room: dict[int, int] | None = None,
+    colours: dict[int, list[dict]] | None = None,
 ) -> tuple[dict, bool]:
     """One buyer's picks at the end of the show: sale id → what was picked for it, and
     whether anything they typed could not be matched to a win (then none of their picks is
     applied by itself). `wins`: every standing sale of the buyer in the show with when a line
     can first be about it, oldest first. `lines`: their own lines, oldest first. `room`: how
-    many products each win may hold (one, unless an offer says more). The module's docstring
-    has the rule."""
+    many products each win may hold (one, unless an offer says more). `colours`: sku id → the
+    colours of its product, for the products that come in several (`shelves.colours`): a
+    pick line that names one spot may name its colour. The module's docstring has the rule."""
     room = room or {}
+    colours = colours or {}
     cap = {sale.id: room.get(sale.id, 1) for _, sale in wins}
     got: dict[int, list[dict]] = {}
     several: dict[int, list[str]] = {}
@@ -220,7 +230,13 @@ def _final(
         waiting = [s for s in won if not full(s)]
         if not won and not soon:
             continue  # typed before they had won anything: not a pick
-        if not _reads_as_pick(m.body, codes):
+        tints = {
+            w
+            for c in codes
+            if c in layout
+            for w in shelves.colour_words(colours.get(layout[c][0], []))
+        }
+        if not _reads_as_pick(m.body, codes, tints):
             # Chatter that holds a spot-like word, or "B4 or C3?": never guessed, and never
             # ignored either. The win it would have filled says which spots were typed.
             aimed = (waiting or soon or [None])[0]
@@ -275,11 +291,22 @@ def _final(
         mine = [] if replace else got.setdefault(target.id, [])
         for spot in codes:
             known = layout.get(spot)
-            mine.append(
-                {"spot": spot, "skuId": known[0], "name": known[1], "near": near}
-                if known
-                else {"spot": spot, "skuId": None, "near": near}
-            )
+            if not known:
+                mine.append({"spot": spot, "skuId": None, "near": near})
+                continue
+            pick = {"spot": spot, "skuId": known[0], "name": known[1], "near": near}
+            options = colours.get(known[0])
+            if options and len(codes) > 1:
+                # "B4 pink C3": which spot the colour is for is not guessed.
+                pick = {
+                    **pick,
+                    "name": options[0]["product"],
+                    "colours": options,
+                    "colourOpen": True,
+                }
+            else:
+                pick = shelves.with_colour(pick, m.body, options)
+            mine.append(pick)
         got[target.id] = mine
     picks: dict[int, dict] = {
         sid: {"state": SEVERAL, "spots": codes} for sid, codes in several.items()
@@ -292,16 +319,22 @@ def _final(
             picks[sale_id] = {"state": UNKNOWN_CODE, "spot": unknown["spot"]}
             continue
         first, rest = mine[0], mine[1:]
+        tint = ("colours", "colourOpen")
         picks[sale_id] = {
             "state": PRODUCT,
             "spot": first["spot"],
             "skuId": first["skuId"],
             "name": first["name"],
+            **{k: first[k] for k in tint if k in first},
             "near": any(p["near"] for p in mine),
             # A win that may hold several products ("two for one"): the others, and how
             # many it may hold. Fewer picked than allowed is held for a person.
             **(
-                {"extra": [{k: p[k] for k in ("spot", "skuId", "name")} for p in rest]}
+                {
+                    "extra": [
+                        {k: p[k] for k in ("spot", "skuId", "name", *tint) if k in p} for p in rest
+                    ]
+                }
                 if rest
                 else {}
             ),
@@ -309,6 +342,13 @@ def _final(
             "short": len(mine) < cap[sale_id],
         }
     return picks, unclear
+
+
+def colour_open(pick: dict) -> bool:
+    """A product of the pick comes in several colours and the winner named none."""
+    return bool(pick.get("colourOpen")) or any(
+        isinstance(e, dict) and e.get("colourOpen") for e in pick.get("extra") or []
+    )
 
 
 def _extra_sku(sale: Sale, extra: dict):
@@ -372,6 +412,7 @@ def run(show: Show, *, now: datetime | None = None) -> dict | None:
     sure = clocks_sure(ids)
     unread = bool(sale_chat.unsafe(recordings))
     layout = shelves.spots(recordings[0])
+    tints = shelves.colours({sku_id for sku_id, _ in layout.values()})
     found: dict[int, dict] = {}
     unclear: set[str] = set()
     begins: dict[int, datetime] = {}  # sale id → when its picks begin
@@ -410,7 +451,7 @@ def run(show: Show, *, now: datetime | None = None) -> dict | None:
         )
         for buyer, theirs in wins.items():
             theirs.sort(key=lambda w: (w[0], w[1].id))
-            picked, vague = _final(theirs, lines.get(buyer, []), layout, room)
+            picked, vague = _final(theirs, lines.get(buyer, []), layout, room, tints)
             found.update(picked)
             if vague:
                 unclear.add(buyer)
@@ -461,6 +502,7 @@ def run(show: Show, *, now: datetime | None = None) -> dict | None:
                     (NEAR, near),
                     (UNCLEAR, sale.buyer_username.lower() in unclear),
                     (SHORT, short),
+                    (COLOUR, colour_open(pick)),
                 )
                 if holds
             ]

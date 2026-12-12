@@ -196,6 +196,36 @@ test('a winner who typed a shelf spot gets that product suggested, not remembere
   expect(posts[0]!.body).toEqual({ action: 'assign_sku', skuId: 4, remember: false })
 })
 
+test('a product in several colours waits for a person to pick the colour when the winner named none', async () => {
+  const colours = [
+    { skuId: 4, colour: 'Black', name: 'Wireless headphone Black', product: 'Wireless headphone' },
+    { skuId: 5, colour: 'Pink', name: 'Wireless headphone Pink', product: 'Wireless headphone' },
+  ]
+  const posts = mount([{ ...item, shelf: { spot: 'D2', skuId: 4, name: 'Wireless headphone', colours, colourOpen: true } }], '/app/review/3')
+  expect(await screen.findByTestId('shelf-pick')).toHaveTextContent('Typed D2 in chat: Wireless headphone on this show’s shelves. The winner did not say which colour: pick one.')
+  // The black ones the spot holds are not chosen for the winner.
+  expect(screen.getByRole('button', { name: 'Use this SKU' })).toBeDisabled()
+  const pink = screen.getByRole('button', { name: 'Pink' })
+  expect(pink).toHaveAttribute('aria-pressed', 'false')
+  fireEvent.click(pink)
+  expect(pink).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Use this SKU' }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]!.body).toEqual({ action: 'assign_sku', skuId: 5, remember: false })
+})
+
+test('a colour the winner named is chosen and can still be changed', async () => {
+  const colours = [
+    { skuId: 4, colour: 'Black', name: 'Wireless headphone Black', product: 'Wireless headphone' },
+    { skuId: 5, colour: 'Pink', name: 'Wireless headphone Pink', product: 'Wireless headphone' },
+  ]
+  const pick = { state: 'product', spot: 'D2', skuId: 5, name: 'Wireless headphone Pink', colours, held: ['off'] }
+  mount([{ ...item, proposal: { action: 'assign_sku', skuId: 5, pick } }], '/app/review/3')
+  expect(await screen.findByRole('button', { name: 'Pink' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Black' }))
+  expect(screen.getByRole('button', { name: 'Black' })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('a refund Whatnot made is answered by cancelling the win or packing it anyway, never ignored', async () => {
   const standing = { id: 50, item: 'Red bundle', status: 'paid', sku: { id: 1, code: 'RED', name: '', productName: 'Red bundle' } } as Sale
   const refund = { ...item, reason: 'order_refunded', summary: "Whatnot refunded $12.00 on made_up_ann's win of Red bundle. Do not pack it until someone checks.", sale: standing }

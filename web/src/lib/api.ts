@@ -120,6 +120,13 @@ export interface Organization {
   /** False when the shop's shows need no laptop: one product per listing, and Whatnot's orders are applied as they arrive. */
   laptopNeeded?: boolean
 }
+/** One colour of a product that comes in several (each colour is a SKU with its own stock). */
+export interface ColourOption {
+  skuId: number
+  colour: string
+  name: string
+  product: string
+}
 /** What the pick worker found for a win still waiting for its product, once the show was over. */
 export interface PickFound {
   state: 'product' | 'none' | 'unknown_code' | 'several' | 'unread' | 'no_layout' | 'not_recorded'
@@ -128,10 +135,13 @@ export interface PickFound {
   skuId?: number
   name?: string
   /** A win that may hold several products ("two for one"): the winner's other picks, and how many it may hold. */
-  extra?: { spot: string; skuId: number; name: string }[]
+  extra?: { spot: string; skuId: number; name: string; colours?: ColourOption[]; colourOpen?: boolean }[]
   allowed?: number
+  /** The product comes in several colours; `colourOpen` when the winner named none of them. */
+  colours?: ColourOption[]
+  colourOpen?: boolean
   /** Why a product the winner picked was not assigned by itself. */
-  held?: ('off' | 'unconfirmed' | 'clock' | 'doubt' | 'near' | 'unclear' | 'short')[]
+  held?: ('off' | 'unconfirmed' | 'clock' | 'doubt' | 'near' | 'unclear' | 'short' | 'colour')[]
 }
 /** The licence in force and whether to ask this person to accept it (only the shop's owner). */
 export interface LicenceStatus {
@@ -407,7 +417,7 @@ export interface ReviewItem {
   context: { seq: number; username: string; body: string }[]
   sale: Sale | null
   /** The shelf spot the winner typed in chat ("B4"), on a show with shelves laid out. */
-  shelf?: { spot: string; skuId: number; name: string } | null
+  shelf?: { spot: string; skuId: number; name: string; colours?: ColourOption[]; colourOpen?: boolean } | null
   createdAt: string
 }
 /** One spot of a show's shelf layout ("B4" = shelf B, spot 4) and the product on it. */

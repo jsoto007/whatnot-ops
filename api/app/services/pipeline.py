@@ -2390,9 +2390,12 @@ def resolve(item: ReviewItem, action: str, body: dict, *, user, actor=None) -> R
 
         pick = (item.proposal or {}).get("pick")
         pick = pick if isinstance(pick, dict) else {}
-        if pick.get("extra") and item.sale is not None:
-            from . import picks
+        from . import picks
 
+        if picks.colour_open(pick):
+            # The winner named the product, not its colour: a person picks the colour.
+            raise ReviewError("Pick the colour first: the winner did not say which one.")
+        if pick.get("extra") and item.sale is not None:
             if not picks.extras_usable(item.sale, pick):
                 # Before anything is applied: half a "two for one" is not what was shown.
                 raise ReviewError(
@@ -2402,8 +2405,6 @@ def resolve(item: ReviewItem, action: str, body: dict, *, user, actor=None) -> R
         apply_proposal(item, actor=actor, user=user)
         if pick.get("extra") and item.sale is not None:
             # A win that may hold several products: the winner's other picks go on it too.
-            from . import picks
-
             picks.add_extras(item.sale, pick, actor=actor)
     elif action == "set_status":
         sale = item.sale

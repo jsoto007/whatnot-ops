@@ -350,6 +350,7 @@ const PICK_HELD: Record<string, string> = {
   doubt: 'Not assigned by itself: this sale has an open question.',
   near: "Not assigned by itself: it was typed within half a minute before this winner's next win, so it may be for that one.",
   unclear: 'Not assigned by itself: this winner typed more spots than can be matched to their wins.',
+  colour: 'Not assigned by itself: this product comes in several colours and the winner did not say which one. Pick the colour.',
 }
 export function pickWords(pick: { state: string; spot?: string; spots?: string[]; name?: string; held?: string[]; extra?: { spot: string; name: string }[]; allowed?: number }): string {
   switch (pick.state) {

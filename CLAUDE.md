@@ -649,13 +649,34 @@ commands.
   merges), one whose laptop data was deleted. Nothing sweeps old shows: a split already on
   production stays until the owner merges it. Refused (nothing changes) while a buyer's box
   is being picked, packed or shipped in one half and has items in the other. Only a show
-  with no laptop chat is folded: two laptops that both recorded stay two recordings (no
-  split card). While a Whatnot show has several app shows, `sync.recordings_of` orders
+  with no laptop chat is folded: two laptops that both recorded separately stay two recordings
+  (no split card), but see "Two laptops, one show". While a Whatnot show has several app shows, `sync.recordings_of` orders
   them: a recording that is the show's for good (`sync.is_sure`: matched by a person or by
   its address), then the made show, then a recording tied by the clock, then the oldest;
   never by sales count. Its first is where new order sales, Whatnot's lots and giveaways
   go, and only it counts and prints Whatnot's giveaways. Whatnot's apply re-reads the shows
   after taking their parse locks and starts again (`ShowsChanged`) if a fold moved them.
+- **Two laptops, one show** (`services/joins.py`, tables `recording_joins`, `chat_copies`,
+  Soto's ask 2026-12-12). A laptop whose new recording names the same Whatnot stream
+  (`/live/<id>`) as a show another laptop is recording now (chat within `LIVE_WITHIN`, begun
+  within 12 h, no line of this laptop's in it) JOINS that show: its key is kept in
+  `recording_joins` and its lines go to the show under the show's own key (split parts,
+  routing and deletes as for the first laptop). A line both laptops caught is stored once: same
+  source, sender and words from a DIFFERENT laptop within `COPY_WINDOW` (10 s chat, 20 s
+  player) is a copy (`chat_copies`, at most one per line per laptop); a laptop's own repeats
+  are never copies. A laptop starting again on its own show is a new recording, as before.
+  `show_split.current` and `/api/ingest/shows/<key>` follow a join; deleting a show's laptop
+  data records every joined key too (`recordings.delete_laptop_data`), and an owner's merge
+  re-points the joins. Two laptops' clocks are still judged per laptop (`sale_chat.clocks`).
+- **Colours** (Soto's call 2026-12-12: "wireless headphone, 10 pink, 15 black"). A product in
+  several colours is one product with a SKU per colour (`Sku.name` is the colour; the
+  Products page's "Add variant"), each with its own stock. A shelf spot holds any one of its
+  SKUs and means the product. The colour is chosen per win: a winner's pick line naming one
+  spot may name exactly one of that product's colours as whole words ("D2 pink", "d2 light
+  blue": `shelves.colour_said`), and that SKU is the pick. Otherwise the pick keeps the
+  product with `colourOpen` and its `colours`, is held `colour` (never auto-assigned;
+  `apply_proposal` is refused) and Review shows the colours as buttons. Never guess a
+  colour: two colours, or a colour on a line with two spots, stay open.
 - **Numbers.** Dashboard tiles and the Excel sheets both read
   `services/dashboard.py`; add a metric there, never inline in a route or
   the workbook builder. The gifts tile counts Whatnot's giveaway orders for a
