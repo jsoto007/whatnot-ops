@@ -27,7 +27,7 @@ from ..models import (
     Show,
     Sku,
 )
-from . import catalog, inventory, refunds, rules, sale_gifts
+from . import catalog, hosts, inventory, refunds, rules, sale_gifts
 from .inventory import Actor
 from .jobs import enqueue, handler, inline
 
@@ -1473,7 +1473,7 @@ def _lock_show(show_id: int, *, wait: bool = False) -> bool:
 
 
 def process_show(
-    show_id: int, *, reparse: bool = False, host: str | None = None, wait: bool = False
+    show_id: int, *, reparse: bool = False, host=None, wait: bool = False
 ) -> Stats:
     """Parse the show's unparsed lines in the caller's transaction. When another transaction
     is parsing the same show: raises ParseBusy having changed nothing, or with `wait` waits
@@ -1484,7 +1484,7 @@ def process_show(
     if not _lock_show(show.id, wait=wait):
         raise ParseBusy(f"show {show_id} is being parsed")
     stats = Stats()
-    host = host or show.organization.host_username
+    host = host or hosts.of_org(show.organization)
     if reparse:
         dead = db.session.scalars(
             select(ParsedEvent).where(

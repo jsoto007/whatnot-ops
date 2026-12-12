@@ -356,3 +356,38 @@ def test_the_host_can_take_a_titles_offer_back_and_a_person_overrules_both(app, 
         sale.products_allowed = 3
         assert offers.allowed(sale, {1: 1}) == 3
         db.session.rollback()
+
+
+def test_the_shops_second_whatnot_account_counts_as_the_host_and_a_look_alike_does_not(app, world):
+    """One shop on two Whatnot accounts: either account's handle hosts (design Q5), for
+    offers and for the classifier. A disconnected account no longer does, and a viewer
+    cannot borrow the name."""
+    from datetime import UTC, datetime
+
+    from app.models import EventKind, WhatnotConnection
+    from app.services import hosts
+
+    with app.app_context():
+        org = db.session.get(Organization, world["org"])
+        gone = datetime.now(UTC)
+        for seller, name, off in (
+            ("900001", "host_shop", None),
+            ("900002", "@Second_Made_Up", None),
+            ("900003", "old_made_up", gone),
+        ):
+            db.session.add(
+                WhatnotConnection(
+                    organization_id=org.id, seller_id=seller, username=name, disconnected_at=off
+                )
+            )
+        db.session.commit()
+        assert hosts.of_org(org) == {"host_shop", "second_made_up"}
+        assert offers.trusted(org) == {"host_shop", "second_made_up"}
+        who = hosts.of_org(org)
+        for user, authority in (
+            ("SECOND_made_up", True),
+            ("old_made_up", False),
+            ("second_made_up2", False),
+        ):
+            c = rules.classify(user, "sold to lani808", f"{user} sold to lani808", host=who)
+            assert c.kind is EventKind.sale and (c.confidence >= 0.8) is authority, user

@@ -130,15 +130,16 @@ def channel_of(batch: dict) -> str | None:
     return name[:80] or None
 
 
-def shop_channel(org_id: int) -> str | None:
-    """The shop's own seller handle, from its active Whatnot connection; None when unknown."""
-    name = db.session.scalar(
+def shop_channels(org_id: int) -> set[str]:
+    """The shop's own seller handles, lower case: one per connected Whatnot account (a shop
+    can sell on several). Empty when none is connected."""
+    names = db.session.scalars(
         select(WhatnotConnection.username).where(
             WhatnotConnection.organization_id == org_id,
             WhatnotConnection.disconnected_at.is_(None),
         )
     )
-    return (name or "").strip().removeprefix("@").strip() or None
+    return {n for n in ((x or "").strip().removeprefix("@").strip().lower() for x in names) if n}
 
 
 ADOPT_WITHIN = timedelta(hours=12)
@@ -185,11 +186,12 @@ def ingest(device: Device, payload: dict) -> IngestResult:
     started_at = _parse_dt(batch["show"]["startedAt"])
     key = batch["show"]["id"]
     # Another seller's show (Whatnot moved the laptop's tab on when a show ended): refused
-    # whole, before anything is made for it. Only when the shop's own seller is known; a
-    # batch that names no channel is taken as before.
+    # whole, before anything is made for it. Only when the shop's own sellers are known (any
+    # of its connected Whatnot accounts is its own); a batch that names no channel is taken
+    # as before.
     channel = channel_of(batch)
-    own = shop_channel(device.organization_id) if channel else None
-    if channel and own and channel.lower() != own.lower():
+    own = shop_channels(device.organization_id) if channel else set()
+    if channel and own and channel.lower() not in own:
         raise OtherChannel(len(batch["rows"]))
     # The owner deleted this recording's laptop data: a late upload of it (a laptop's
     # outbox) is dropped, never recorded again. Checked again under the show's row lock,

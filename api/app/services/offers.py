@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 
 from ..db import db
 from ..models import ChatMessage, Organization, Sale
-from . import rules, sale_chat
+from . import hosts, rules, sale_chat
 
 MAX_MODS = 20
 _NAME = re.compile(r"[a-z0-9_.-]{1,80}")
@@ -44,11 +44,10 @@ def clean_names(given) -> list[str]:
 
 
 def trusted(org: Organization) -> set[str]:
-    """Whose lines may set an offer: the host, and the shop's trusted moderators."""
+    """Whose lines may set an offer: the host (every connected account's handle too:
+    services/hosts.py), and the shop's trusted moderators."""
     names = {n for n in (org.trusted_mods or []) if isinstance(n, str)}
-    if org.host_username:
-        names.add(org.host_username.strip().lstrip("@").lower())
-    return names
+    return names | hosts.of_org(org)
 
 
 def of_show(show_ids: list[int], org: Organization, until=None) -> dict[int, int]:

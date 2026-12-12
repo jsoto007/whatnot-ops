@@ -74,6 +74,10 @@ commands.
   words, and errors never name a setting (`ADMIN_EMAIL`, `AI_PROVIDER`…), a
   permission or a vendor's raw error text. Stock history shows people's
   names, not emails (every role reads it).
+- **Who hosts** (`services/hosts.py`): the shop's host handle (Settings) and the handle of
+  every connected Whatnot account, in every show (one shop, one team). The classifier, the
+  AI's corroboration, offers and the winner's-chat reader all take that set
+  (`hosts.of_org`); never compare a line with `host_username` alone.
 - **Chat is attacker-controlled.** Anyone watching can type in it: never let
   a viewer line become a sale, a cancel or the current listing without the
   host/platform or a person. The AI may auto-apply only what
@@ -734,7 +738,8 @@ commands.
   the channel read when it was captured; the uploader sends one batch per show and channel
   (`show.channel`, optional, so old builds are accepted). `services/ingest.py` keeps it on
   `shows.channel` (first one wins) and refuses the whole batch (422, in words) when it
-  differs, case aside, from the Whatnot connection's username: nothing is stored, the lines
+  is none of the shop's connected Whatnot accounts' usernames, case aside
+  (`ingest.shop_channels`, a set): nothing is stored, the lines
   are counted in `devices.other_channel_lines`, and another seller's name is never stored or
   logged. Every doubt reads as "not read", never as another channel. Deploy the API before
   an extension that sends a new field, and roll them back together: against an older API

@@ -23,6 +23,7 @@ time is only ever held against an order's on a laptop known to be in step.
 import re
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -31,7 +32,7 @@ from sqlalchemy.orm import selectinload
 
 from ..db import db
 from ..models import ChatMessage, Device, ParsedEvent, Sale, SaleStatus, Show, WhatnotLot
-from . import rules
+from . import hosts, rules
 
 BEFORE = timedelta(minutes=2)
 TOGETHER = timedelta(minutes=15)
@@ -303,12 +304,14 @@ class _Named:
         return found
 
 
-def _roles(m: ChatMessage, named: _Named, buyers: dict, host: str) -> list[tuple[str, str]]:
+def _roles(
+    m: ChatMessage, named: _Named, buyers: dict, host: Iterable[str] | str
+) -> list[tuple[str, str]]:
     """(buyer, role) for each buyer in `buyers` the line is about, in `buyers` order: the
     buyer's own line, else one naming them ("@buyer"; the bare handle from the host or the
     platform)."""
     user = _handle(m.username)
-    is_host = bool(host) and user == host
+    is_host = bool(user) and user in (host if isinstance(host, frozenset) else hosts.as_set(host))
     role = "platform" if not user else "host" if is_host else "other"
     about = dict.fromkeys(named(m.raw_text or "", bare=not user or is_host), role)
     # Only a plain ASCII name can be the buyer's own: "K" (the Kelvin sign) lowers to "k",
@@ -358,17 +361,18 @@ def _once(messages: list[ChatMessage], own: list[ChatMessage]) -> list[ChatMessa
 def _lines(
     show_ids: list[int],
     buyers: list[str],
-    host: str,
+    host: Iterable[str] | str,
     since: datetime | None = None,
     own: list[ChatMessage] | None = None,
 ):
     """The chat lines of these recordings (one show) that may be about these buyers, in
     order."""
+    host = hosts.as_set(host)
     candidates = or_(
         func.lower(ChatMessage.username).in_(buyers),
         ChatMessage.raw_text.contains("@"),
         ChatMessage.username == "",
-        *([func.lower(ChatMessage.username) == host] if host else []),
+        *([func.lower(ChatMessage.username).in_(sorted(host))] if host else []),
     )
     q = select(ChatMessage).where(
         ChatMessage.show_id.in_(show_ids), ChatMessage.source == "chat", candidates
@@ -437,7 +441,7 @@ def _fill(
 ) -> None:
     """`sales`: every sale whose wins decide where a line goes; `out` holds the ones asked
     for, and only those are answered. `in_step`: the clocks known to be right (`clocks`)."""
-    host = _handle(show.organization.host_username or "")
+    host = hosts.of_org(show.organization)
     wins: dict[str, list[tuple[datetime, Sale]]] = defaultdict(list)
     for s in sales:
         wins[_handle(s.buyer_username)].append((picks_from(s, in_step), s))
@@ -498,7 +502,7 @@ def about_lots(show: Show, lots: list[WhatnotLot]) -> dict[int, list[dict]]:
             want[_handle(lot.recipient)].append(lot)
     if not want:
         return out
-    host = _handle(show.organization.host_username or "")
+    host = hosts.of_org(show.organization)
     names = _Named(want)
     for m in _lines(recordings_of(show), list(want), host):
         named = rules.lot_refs(m.body)

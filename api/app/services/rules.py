@@ -11,6 +11,7 @@ must be re-checked against real captured shows before relying on them.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from ..models import EventKind
@@ -481,10 +482,16 @@ def _build(
 
 
 def classify(
-    username: str, body: str, raw_text: str, *, host: str | None = None, source: str = "chat"
+    username: str,
+    body: str,
+    raw_text: str,
+    *,
+    host: str | Iterable[str] | None = None,
+    source: str = "chat",
 ) -> Classification:
-    """Classify one chat line. `host` is the seller's username when known (host lines carry
-    more weight); `source` is "player" for a win read from the video player."""
+    """Classify one chat line. `host` is the seller's username, or every handle that hosts
+    (services/hosts.py), when known (host lines carry more weight); `source` is "player" for
+    a win read from the video player."""
     if source == "player":
         return _player_win((body or "").strip())
     # One space between words and a bounded length before any pattern runs: long runs of
@@ -492,7 +499,8 @@ def classify(
     # stall the worker). Real chat lines are far shorter.
     text = " ".join((body or raw_text or "").split())[:LINE_MAX]
     is_system = not username  # platform lines have no username element
-    is_host = bool(host) and username.lower() == (host or "").lower()
+    hosts = {host.lower()} if isinstance(host, str) else {h.lower() for h in host or ()}
+    is_host = bool(username) and username.lower() in hosts
     authority = 1.0 if (is_system or is_host) else 0.6
 
     for groups, kind in (
