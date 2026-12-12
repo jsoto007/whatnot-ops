@@ -332,35 +332,27 @@ def test_a_refused_read_is_remembered_with_its_account(app, acct):
 
 
 def test_a_refused_read_is_remembered_once_the_old_key_is_gone(app, acct):
-    """The next release drops the one-row-per-shop key while this code may still run (a
-    deploy's old worker): noting a refused read names no key, so it keeps working, and still
-    keeps one row per kind of reading."""
+    """Migration 0047 dropped the one-row-per-shop key: noting a refused read names no key,
+    so it keeps working, and still keeps one row per kind of reading."""
     from app.services.whatnot.client import Unauthorized
 
     org, cid = acct["org"], acct["conn"]
     with app.app_context():
-        with db.engine.begin() as c:
-            c.execute(
-                text("ALTER TABLE whatnot_sync_state DROP CONSTRAINT uq_whatnot_sync_org_resource")
+        gone = db.session.scalar(
+            text(
+                "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_whatnot_sync_org_resource'"
             )
-        try:
-            connection.note_failure(org, Unauthorized("no"), "orders", cid)
-            connection.note_failure(org, Unauthorized("no"), "orders", cid)
-            rows = db.session.scalars(
-                select(WhatnotSyncState).where(
-                    WhatnotSyncState.organization_id == org, WhatnotSyncState.resource == "orders"
-                )
-            ).all()
-            assert [(r.connection_id, bool(r.last_error)) for r in rows] == [(cid, True)]
-        finally:
-            db.session.rollback()
-            with db.engine.begin() as c:
-                c.execute(
-                    text(
-                        "ALTER TABLE whatnot_sync_state ADD CONSTRAINT "
-                        "uq_whatnot_sync_org_resource UNIQUE (organization_id, resource)"
-                    )
-                )
+        )
+        assert gone == 0
+        connection.note_failure(org, Unauthorized("no"), "orders", cid)
+        connection.note_failure(org, Unauthorized("no"), "orders", cid)
+        rows = db.session.scalars(
+            select(WhatnotSyncState).where(
+                WhatnotSyncState.organization_id == org, WhatnotSyncState.resource == "orders"
+            )
+        ).all()
+        assert [(r.connection_id, bool(r.last_error)) for r in rows] == [(cid, True)]
+        db.session.rollback()
 
 
 def test_reading_an_order_again_fills_in_its_account_and_moves_no_money(app, acct):
