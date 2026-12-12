@@ -35,7 +35,7 @@ from ...models import (
 )
 from .. import jobs, text
 from ..showdate import show_date
-from . import connection, showend, webhooks
+from . import accounts, connection, showend, webhooks
 from .client import (
     MAX_CENTS,
     Forbidden,
@@ -441,6 +441,16 @@ def link_recordings(org_id: int) -> int:
     linked = 0
     sure: set[int] = set()  # Whatnot shows a recording is tied to by its own address
     known = _known_streams(org_id)
+    # A shop on several Whatnot accounts: the clock ties a recording only to a show of its
+    # own account (the seller the laptop read off the page), and a recording whose account
+    # is not known only when every show live at the time is on one account.
+    several = accounts.several(org_id)
+    first = connection.get(org_id)
+    first_id = first.id if first is not None else None
+
+    def account_of_ws(ws: WhatnotShow):
+        return ws.connection_id if ws.connection_id is not None else first_id
+
     for rec in recordings:
         stream = _stream_of(rec.source_url)
         if stream is not None and stream not in known:
@@ -465,12 +475,16 @@ def link_recordings(org_id: int) -> int:
         rec_start, rec_end = _recording_window(rec)
         best: tuple[float, WhatnotShow] | None = None
         address = (rec.source_url or "").lower()
+        own_account = accounts.account_of_channel(org_id, rec.channel) if several else None
+        live_accounts: set = set()
         for ws in candidates:
             if address and ws.whatnot_id.lower() in address:
                 best = (float("inf"), ws)
                 break
             if elsewhere and ws.id in recorded:
                 continue  # this show has its own recording, and this is not it
+            if own_account is not None and account_of_ws(ws) != own_account:
+                continue  # another of the shop's accounts: never by the clock
             # The earliest the show can have been live. `started_at` may only be its first
             # order (the show began at or before it); the scheduled time is a rough guess.
             began = ws.begins_at
@@ -479,8 +493,18 @@ def link_recordings(org_id: int) -> int:
             exact = ws.started_at is not None and began == ws.started_at
             start = began - (RECORDING_LEAD if exact else RECORDING_LEAD_SCHEDULED)
             seconds = _overlap(rec_start, rec_end + timedelta(minutes=1), start, until[id(ws)])
+            if seconds > 0:
+                live_accounts.add(account_of_ws(ws))
             if seconds > 0 and (best is None or seconds > best[0]):
                 best = (seconds, ws)
+        if (
+            several
+            and own_account is None
+            and best is not None
+            and best[0] != float("inf")
+            and len(live_accounts) > 1
+        ):
+            best = None  # shows of two accounts were live: the clock cannot tell which
         target = best[1].id if best else None
         if target is not None and best[0] == float("inf"):
             sure.add(target)  # new or not: the address may have arrived after the tie
@@ -1614,13 +1638,13 @@ def schedule_all() -> int:
     """Queue the timer's pass for every connected account (the worker's sweep calls this),
     and give the rows an older release stored with no account to theirs
     (`connection.adopt_orphans`). Returns how many shops."""
-    accounts = db.session.execute(
+    connected = db.session.execute(
         select(WhatnotConnection.organization_id, WhatnotConnection.id)
         .where(WhatnotConnection.disconnected_at.is_(None))
         .order_by(WhatnotConnection.id)
     ).all()
     orgs: list[int] = []
-    for org_id, connection_id in accounts:
+    for org_id, connection_id in connected:
         if org_id not in orgs:
             orgs.append(org_id)
             try:

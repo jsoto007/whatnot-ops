@@ -1667,13 +1667,22 @@ def mark_shipped(show: Show, *, actor_label: str = "Whatnot") -> int:
 def _after_shipments(
     org_id: int, show_ids: set[int | None], connection_id: int | None = None
 ) -> None:
-    """In "auto" mode (the reading account's), orders the carrier now has are shipped."""
+    """In "auto" mode (the reading account's), orders the carrier now has are shipped. Not
+    for a show that was over before "auto" was chosen (`sync.history`), as for its orders: a
+    new account's first read brings weeks of old parcels."""
     conn = connection.of_id(org_id, connection_id)
     if conn is None or conn.orders_mode != "auto":
         return
+    from . import sync
+
     for show_id in show_ids:
         show = db.session.get(Show, show_id) if show_id else None
-        if show is not None and mark_shipped(show):
+        if show is None:
+            continue
+        ws = show.whatnot_show
+        if ws is not None and sync.history(conn, ws):
+            continue
+        if mark_shipped(show):
             from .. import audit
 
             audit.record(

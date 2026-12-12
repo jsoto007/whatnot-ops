@@ -42,7 +42,7 @@ from .. import jobs, pipeline, reconcile, sale_gifts
 from ..catalog import norm_alias
 from ..orders import STANDING
 from ..reconcile import Plan, Row
-from . import catalog, connection, sync
+from . import accounts, catalog, connection, sync
 
 log = logging.getLogger(__name__)
 
@@ -706,7 +706,9 @@ def _existing_sale_for(org_id: int, row: Row, taken: set[int]) -> Sale | None:
     """A sale already tied to this order and listing anywhere in the shop (for example in
     a recording that was matched to another show since), not yet used by another item of
     this run: two items of one order with the same title are two sales, not one. A sale
-    that stands comes before one that was closed."""
+    that stands comes before one that was closed. Not limited to one Whatnot account: the
+    order's own id names the win, and a recording tied to the wrong account must not make
+    the order a second sale."""
     found = [
         sale
         for sale in db.session.scalars(
@@ -723,18 +725,22 @@ def _existing_sale_for(org_id: int, row: Row, taken: set[int]) -> Sale | None:
     return found[0] if found else None
 
 
-def _unclaimed_win(org_id: int, show_ids: list[int], row: Row, taken: set[int]) -> Sale | None:
+def _unclaimed_win(show: Show, show_ids: list[int], row: Row, taken: set[int]) -> Sale | None:
     """A sale a win line made for this very win, tied to no order yet: the same buyer and
     the same win by `pipeline.same_win` (lot, price, close in time). Looked for across the
     shop, like the win line's own search (`pipeline.claim_order_sale`): the recording that
     holds it may be matched to another show. Also what catches a sale the parser made
-    while this run was planning (they are separate transactions)."""
+    while this run was planning (they are separate transactions). Only in shows on the same
+    Whatnot account as the order's show: a buyer may win on both of the shop's accounts the
+    same evening (whatnot/accounts.py)."""
+    org_id = show.organization_id
     candidates = db.session.execute(
         select(Sale, ChatMessage.captured_at)
         .outerjoin(ParsedEvent, Sale.event_id == ParsedEvent.id)
         .outerjoin(ChatMessage, ParsedEvent.message_id == ChatMessage.id)
         .where(
             Sale.organization_id == org_id,
+            *accounts.same_account(show, Sale.show_id),
             Sale.external_order_id.is_(None),
             Sale.status.in_(pipeline.OPEN + (SaleStatus.paid,)),
             func.lower(Sale.buyer_username) == row.buyer.lower(),
@@ -822,7 +828,7 @@ def apply(show: Show, *, user=None) -> dict:
             taken.add(sale.id)
             return False
         if sale is None:
-            sale = _unclaimed_win(org_id, show_ids, row, taken)
+            sale = _unclaimed_win(primary, show_ids, row, taken)
             if sale is not None:
                 sale.external_order_id = row.external_id
         if sale is None:
