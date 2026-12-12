@@ -582,7 +582,10 @@ commands.
   and no money.
 - **Deleting a recording's laptop data** (`services/recordings.py`, owner only,
   `shows.delete`; `GET`/`DELETE /api/shows/:id/laptop-data`, the show page's "Delete
-  laptop data…"). Removes only what the laptop collected: chat, parsed lines, sales only
+  show…"). A show with no chat and no laptop sales that holds nothing else (no sale, order or
+  Review question) is deleted outright (`_delete_empty`, audited `show.deleted`); its key is
+  kept, and a deleted made show is not made again until its Whatnot show has an order
+  (`sync._deleted_and_unsold`). One holding only Whatnot's sales is refused. Removes only what the laptop collected: chat, parsed lines, sales only
   its chat vouches for (`event_id` set, no `external_order_id`), their orders and Review
   questions. Never Whatnot's own data: its shows, orders, payments, shipments, ledger,
   giveaway products, and any sale tied to a Whatnot order (it only loses its line); a show
@@ -615,6 +618,11 @@ commands.
   never by sales count. Its first is where new order sales, Whatnot's lots and giveaways
   go, and only it counts and prints Whatnot's giveaways. Whatnot's apply re-reads the shows
   after taking their parse locks and starts again (`ShowsChanged`) if a fold moved them.
+- **The Shows list** hides a show with no chat and no sale that started over 12 hours ago
+  (`empty` on `GET /api/shows`; "Show them" brings them back). A show made from Whatnot's
+  orders with sales is never hidden. The Messages tab marks in soft green the line where a
+  winner picked a product (`shelves.picked_lines`, `GET /api/shows/:id/messages/picks`:
+  the latest own line naming one spot laid out with a product, as Review suggests it).
 - **Numbers.** Dashboard tiles and the Excel sheets both read
   `services/dashboard.py`; add a metric there, never inline in a route or
   the workbook builder. The gifts tile counts Whatnot's giveaway orders for a

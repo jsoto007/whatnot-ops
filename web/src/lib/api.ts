@@ -188,6 +188,10 @@ export interface Show {
   /** How this show sells, and whether that was chosen for it (false: the shop's usual way). */
   saleMode?: SaleMode
   saleModeSet?: boolean
+  /** GET /api/shows only: every sale on the show, whatever its status. */
+  saleCount?: number
+  /** GET /api/shows only: no chat and no sale, and started over 12 hours ago (the list hides it). */
+  empty?: boolean
 }
 export interface ChatMessage {
   id: number
@@ -950,6 +954,8 @@ export type WhatnotMoney = { connected: false } | WhatnotMoneyData
 
 /** GET /api/shows/:id/laptop-data (owner): what deleting the laptop's data removes and keeps. */
 export interface LaptopDataPreview {
+  /** Nothing at all on the show (no chat, sale, order or question): deleting only takes it off the list. */
+  empty?: boolean
   messages: number
   sales: number
   /** Sales still standing: each is closed, its stock put back unless already packed. */

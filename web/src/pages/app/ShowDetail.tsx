@@ -136,9 +136,9 @@ export function ShowDetail() {
               {aiAudit.isError && <span className="form-error small">{(aiAudit.error as Error).message}</span>}
             </>
           )}
-          {can('shows.delete') && s && s.recorded !== false && (
-            <button className="btn ghost" onClick={() => setDeleting(true)} data-testid="laptop-data-open" title="Delete what the laptop recorded for this show (never Whatnot's own data)">
-              Delete laptop data…
+          {can('shows.delete') && s && (
+            <button className="btn ghost" onClick={() => setDeleting(true)} data-testid="laptop-data-open" title="Delete this show, or what the laptop recorded for it (never Whatnot's own data)">
+              Delete show…
             </button>
           )}
         </span>
@@ -719,16 +719,27 @@ function MessagesTab({ showId }: { showId: string }) {
     // Keep the last results while a new search loads, but never another show's lines.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === showId ? keepPreviousData(prev) : undefined),
   })
+  // The lines where a winner picked a product: read once per visit, not per page or search.
+  const picks = useQuery({
+    queryKey: ['message-picks', showId],
+    queryFn: () => apiGet<{ messageIds: number[] }>(`/api/shows/${showId}/messages/picks`),
+  })
+  const picked = useMemo(() => new Set(picks.data?.messageIds ?? []), [picks.data])
   return (
     <>
       <div className="toolbar">
         <input type="search" placeholder="Buyer name or word" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search messages" />
         <span className="muted">{msgs.data ? `${msgs.data.total} message${msgs.data.total === 1 ? '' : 's'}` : ''}</span>
+        {picked.size > 0 && (
+          <span className="muted small" data-testid="picked-key">
+            <span className="picked-swatch" aria-hidden="true" /> a winner picked a product
+          </span>
+        )}
       </div>
       {msgs.data && (
         <div className="chat">
           {msgs.data.messages.map((m) => (
-            <div className="chat-line" key={m.id}>
+            <div className={'chat-line' + (picked.has(m.id) ? ' picked' : '')} key={m.id} data-testid={picked.has(m.id) ? `picked-${m.id}` : undefined} title={picked.has(m.id) ? 'The winner picked a product here' : undefined}>
               <span className="t">{fmtShopClock(m.capturedAt)}</span>
               <span className="u">{m.username || <span className="muted">platform</span>}</span>
               <span>{m.body}</span>

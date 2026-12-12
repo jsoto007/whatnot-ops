@@ -87,6 +87,7 @@ def test_the_laptops_chat_sales_orders_and_questions_go_and_the_stock_comes_back
         before = recordings.preview(show)
         db.session.rollback()
     assert before == {
+        "empty": False,
         "messages": 3,
         "sales": 3,
         "standing": 3,
@@ -308,16 +309,6 @@ def test_only_the_owner_may_delete_and_must_say_so(app, client, world, sign_in):
     assert r.status_code == 200 and r.get_json()["sales"] == 1
     assert client.get(url).status_code == 404
     assert level(app, world["red"]) == (3, 0)
-
-
-def test_a_show_made_from_whatnot_has_nothing_to_delete(app, world):
-    with app.app_context():
-        show = db.session.get(Show, world["show"])
-        assert recordings.preview(show)["blockers"] == ["Nothing on this show came from a laptop."]
-        db.session.rollback()
-    with app.app_context():
-        with pytest.raises(recordings.RecordingError, match="Nothing on this show"):
-            recordings.delete_laptop_data(world["org"], world["show"], user=_owner(world["org"]))
 
 
 def test_a_sale_whatnots_order_made_stays_even_when_a_laptop_line_claimed_it(app, world, shop):

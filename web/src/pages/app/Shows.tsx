@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { apiGet, type Show, type WhatnotShowInfo } from '../../lib/api'
+import { plural } from '../../lib/format'
 import { whatnotShowStatusLabel } from '../../lib/labels'
 
 const fmtDate = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
@@ -10,6 +12,11 @@ export function Shows() {
   const q = useQuery({ queryKey: ['shows'], queryFn: () => apiGet<{ shows: Show[] }>('/api/shows') })
   const wn = useQuery({ queryKey: ['whatnot-shows'], queryFn: () => apiGet<{ connected: boolean; live: WhatnotShowInfo[]; upcoming: WhatnotShowInfo[] }>('/api/whatnot/shows') })
   const coming = wn.data?.connected ? [...wn.data.live, ...wn.data.upcoming] : []
+  // Shows with no chat and no sales (and not just started) stay out of the way until asked for.
+  const [showEmpty, setShowEmpty] = useState(false)
+  const all = q.data?.shows ?? []
+  const emptyCount = all.filter((s) => s.empty).length
+  const listed = showEmpty ? all : all.filter((s) => !s.empty)
   return (
     <section>
       <div className="page-head">
@@ -38,13 +45,22 @@ export function Shows() {
         <p className="muted">Loading…</p>
       ) : q.isError ? (
         <p className="form-error">Could not load shows.</p>
-      ) : q.data.shows.length === 0 ? (
+      ) : all.length === 0 ? (
         <div className="empty">
           <b>No shows yet</b>
           Start the Chat Scraper extension on a live show and it will appear here.
         </div>
       ) : (
-        <table className="table">
+        <>
+          {emptyCount > 0 && (
+            <p className="muted small" data-testid="empty-shows">
+              {showEmpty ? `Showing ${plural(emptyCount, 'show', 'shows')} with no chat and no sales.` : `${plural(emptyCount, 'show', 'shows')} with no chat and no sales ${emptyCount === 1 ? 'is' : 'are'} hidden.`}{' '}
+              <button type="button" className="btn small ghost" onClick={() => setShowEmpty((v) => !v)} data-testid="empty-shows-toggle">
+                {showEmpty ? 'Hide them' : 'Show them'}
+              </button>
+            </p>
+          )}
+          <table className="table">
           <thead>
             <tr>
               <th>Show</th>
@@ -54,7 +70,7 @@ export function Shows() {
             </tr>
           </thead>
           <tbody>
-            {q.data.shows.map((s) => (
+            {listed.map((s) => (
               <tr key={s.id}>
                 <td>
                   <Link to={`/app/shows/${s.id}`}>{fmtDate(s.date)}</Link>
@@ -67,7 +83,8 @@ export function Shows() {
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </>
       )}
     </section>
   )
