@@ -5,9 +5,11 @@ import { plural } from '../lib/format'
 import { Modal } from './Modal'
 
 /**
- * Owner only: delete what a laptop recorded for a show (its chat and everything the app made
- * from it), never Whatnot's own data. Shows what goes and what stays, says why it cannot be
- * done now when it cannot, and asks for "delete" typed out, because it cannot be undone.
+ * Owner only: delete a show. A show with nothing on it goes outright; otherwise what a laptop
+ * recorded for it (its chat and everything the app made from it) goes, never Whatnot's own
+ * data, and the show goes too unless Whatnot's data keeps it. Shows what goes and what stays,
+ * says why it cannot be done now when it cannot, and asks for "delete" typed out, because it
+ * cannot be undone.
  */
 export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: string; label: string; onClose: () => void; onDone: (r: LaptopDataDeleted) => void }) {
   const qc = useQueryClient()
@@ -18,6 +20,8 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
   const [error, setError] = useState('')
   const p = q.data
   const blocked = !p || p.blockers.length > 0
+  // Whatnot's sales keep the show: only the laptop's part goes.
+  const keepsShow = !!p && p.keptFromWhatnot > 0
   async function remove() {
     setBusy(true)
     setError('')
@@ -36,7 +40,7 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
   }
   return (
     <Modal
-      title="Delete this show's laptop data"
+      title="Delete this show"
       sub={label}
       onClose={onClose}
       footer={
@@ -45,14 +49,22 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
             Cancel
           </button>
           <button type="button" className="btn danger-solid" disabled={busy || blocked || typed.trim().toLowerCase() !== 'delete'} onClick={remove} data-testid="laptop-data-delete">
-            {busy ? 'Deleting…' : 'Delete laptop data'}
+            {busy ? 'Deleting…' : keepsShow ? 'Delete laptop data' : 'Delete show'}
           </button>
         </>
       }
     >
       {q.isPending && <p className="muted">Looking at what the laptop recorded…</p>}
       {q.isError && <p className="form-error">{q.error instanceof ApiError ? q.error.message : 'Could not look at this show.'}</p>}
-      {p && (
+      {p?.empty && (
+        <div data-testid="laptop-data-preview">
+          <p style={{ marginTop: 0 }} data-testid="empty-show">
+            This show has no chat, sales, orders or questions in Review. Deleting it takes it off the Shows list, and cannot be undone. A laptop that sends this recording again is ignored.
+          </p>
+          <ConfirmField typed={typed} onType={setTyped} />
+        </div>
+      )}
+      {p && !p.empty && (
         <div data-testid="laptop-data-preview">
           <p style={{ marginTop: 0 }}>This deletes what the laptop recorded for this show, and cannot be undone:</p>
           <ul className="small">
@@ -89,14 +101,7 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
               {b}
             </p>
           ))}
-          {!p.blockers.length && (
-            <label className="field">
-              <span>
-                Type <b>delete</b> to confirm
-              </span>
-              <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" aria-label="Type delete to confirm" data-testid="laptop-data-confirm" />
-            </label>
-          )}
+          {!p.blockers.length && <ConfirmField typed={typed} onType={setTyped} />}
         </div>
       )}
       {error && (
@@ -105,5 +110,16 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
         </p>
       )}
     </Modal>
+  )
+}
+
+function ConfirmField({ typed, onType }: { typed: string; onType: (v: string) => void }) {
+  return (
+    <label className="field">
+      <span>
+        Type <b>delete</b> to confirm
+      </span>
+      <input value={typed} onChange={(e) => onType(e.target.value)} autoComplete="off" aria-label="Type delete to confirm" data-testid="laptop-data-confirm" />
+    </label>
   )
 }

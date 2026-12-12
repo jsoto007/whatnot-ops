@@ -353,6 +353,12 @@ def sale_mode_words(mode) -> str:
     return SALE_MODES.get(mode, "another way")
 
 
+def _show_deleted(d: dict, _target: str) -> str:
+    from .show_merge import date_words
+
+    return f"Deleted {date_words(d)}, which had no chat, sales or orders"
+
+
 def _laptop_data_deleted(d: dict, _target: str) -> str:
     try:
         when = date.fromisoformat(d.get("date") or "")
@@ -444,6 +450,10 @@ ACTIONS: dict[str, tuple[str, Describe | None]] = {
     "show.ai_audit_requested": ("Asked the AI to check a show", None),
     "show.mode": ("Changed how a show sells", _show_mode),
     "show.laptop_data_deleted": ("Deleted a show's laptop data", _laptop_data_deleted),
+    "show.deleted": (
+        "Deleted an empty show",
+        _show_deleted,
+    ),
     "show.merged": ("Merged two shows of one Whatnot show", _show_merged),
     "show.split": ("Split a recording that ran through two shows", _show_split),
     "sale.product_changed": (

@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func, literal_column, select
 from sqlalchemy.exc import OperationalError
@@ -51,6 +53,21 @@ def _counts(show_ids: list[int]) -> dict[int, int]:
         .group_by(ChatMessage.show_id)
     ).all()
     return {sid: n for sid, n in rows}
+
+
+def _sale_counts(show_ids: list[int]) -> dict[int, int]:
+    """Every sale on the show, whatever its status: a show whose sales were all cancelled
+    still had sales."""
+    if not show_ids:
+        return {}
+    rows = db.session.execute(
+        select(Sale.show_id, func.count()).where(Sale.show_id.in_(show_ids)).group_by(Sale.show_id)
+    ).all()
+    return {sid: n for sid, n in rows}
+
+
+# A show this recent may be on air with its first lines still to come: never called empty.
+EMPTY_AFTER = timedelta(hours=12)
 
 
 def _show_or_404(show_id: int) -> Show | None:
@@ -149,10 +166,23 @@ def list_shows():
         .order_by(Show.started_at.desc())
         .limit(200)
     ).all()
-    counts = _counts([s.id for s in shows])
+    ids = [s.id for s in shows]
+    counts = _counts(ids)
+    sold = _sale_counts(ids)
     modes = sale_mode.of_shows(list(shows))
+    recent = datetime.now(UTC) - EMPTY_AFTER
     return jsonify(
-        {"shows": [serializers.show(s, counts.get(s.id, 0), modes[s.id]) for s in shows]}
+        {
+            "shows": [
+                {
+                    **serializers.show(s, counts.get(s.id, 0), modes[s.id]),
+                    "saleCount": sold.get(s.id, 0),
+                    # No chat and no sale, and not just started: the list hides it until asked.
+                    "empty": not counts.get(s.id) and not sold.get(s.id) and s.started_at < recent,
+                }
+                for s in shows
+            ]
+        }
     )
 
 
@@ -469,6 +499,18 @@ def messages(show_id: int):
             ],
         }
     )
+
+
+@bp.get("/<int:show_id>/messages/picks")
+@require("shows.view", heavy=True)
+def message_picks(show_id: int):
+    """The chat lines where a winner picked a product (shelves.picked_lines), so the Messages
+    tab can mark them. Read once per show visit, apart from the paged lines: it reads every
+    win's chat."""
+    show = _show_or_404(show_id)
+    if show is None:
+        return jsonify({"error": "show not found"}), 404
+    return jsonify({"messageIds": shelves.picked_lines(show)})
 
 
 # ---------- Whatnot's own record of the show ----------

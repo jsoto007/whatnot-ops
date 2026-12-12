@@ -186,6 +186,21 @@ def suggest(sales: list[Sale]) -> dict[int, dict]:
     }
 
 
+def picked_lines(show: Show) -> list[int]:
+    """The chat lines where a winner of the show picked a product: each standing win's
+    latest own line that names exactly one spot laid out with a product in use (what
+    `suggest` offers in Review). Ids of chat lines, of this recording or another recording
+    of the same Whatnot show."""
+    sales = list(
+        db.session.scalars(select(Sale).where(Sale.show_id == show.id, Sale.status.in_(STANDING)))
+    )
+    if not sales:
+        return []
+    return sorted(
+        {said_["messageId"] for said_ in said(sales).values() if said_["skuId"] is not None}
+    )
+
+
 def said(sales: list[Sale], *, until: datetime | None = None) -> dict[int, dict]:
     """sale id → what its winner last typed about a shelf spot after the win, as {"spots",
     "skuId", "name", "at"}: the spots named in the winner's latest own chat line that names
@@ -241,6 +256,7 @@ def said(sales: list[Sale], *, until: datetime | None = None) -> dict[int, dict]
                 "skuId": one[0] if one else None,
                 "name": one[1] if one else None,
                 "at": line["capturedAt"],
+                "messageId": line["id"],
             }
             break
     return out

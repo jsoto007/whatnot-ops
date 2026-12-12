@@ -302,6 +302,9 @@ code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background
 .chat-line .t { color: var(--text-faint); font-variant-numeric: tabular-nums; font-size: 12px; padding-top: 2px; }
 .chat-line .u { font-weight: 600; color: var(--tint-blue-ink); word-break: break-all; }
 .chat-line.hit { background: var(--tint-amber); }
+/* A winner's line that picked a product (Messages tab): a soft green. */
+.chat-line.picked { background: var(--tint-green); }
+.picked-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--tint-green); border: 1px solid var(--green); vertical-align: -1px; }
 
 /* ---------- inventory / products ---------- */
 .product { margin-bottom: var(--space-4); padding: var(--space-4) var(--space-6); }
