@@ -837,7 +837,8 @@ def whatnot_show(show: Show) -> dict | None:
     ws = db.session.get(WhatnotShow, show.whatnot_show_id) if show.whatnot_show_id else None
     if ws is None:
         return None
-    state = connection.sync_state(show.organization_id, "analytics")
+    # The show's own account's reading: the other account's token may read reports or not.
+    state = connection.sync_state(show.organization_id, "analytics", ws.connection_id)
     return {
         "title": ws.title,
         # The access token may not read reports: the page says so instead of "not yet".

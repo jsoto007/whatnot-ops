@@ -126,6 +126,7 @@ const WHATNOT_PROBLEM: Record<string, string> = {
   no_permission: 'The access token is missing a permission. The account owner can add it to the token in Seller Hub.',
   wrong_account: 'The access token belongs to a different Whatnot account than this shop. The account owner needs to make a new one for the right account in Seller Hub.',
   unreachable: 'Whatnot could not be reached the last time we tried.',
+  token_missing: 'The server has no working access token for this Whatnot account. Ask your developer to add it.',
 }
 /** A recording of a show on another Whatnot account than the one Sales Ops reads. */
 export const otherAccountWords = (connected: string | null | undefined): string =>

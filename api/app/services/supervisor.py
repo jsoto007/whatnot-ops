@@ -27,7 +27,7 @@ from ..models import (
     Show,
     Sku,
 )
-from . import catalog, pipeline, ratelimit, rules
+from . import catalog, hosts, pipeline, ratelimit, rules
 from .ai import AiError, Decision, get_provider, provider_name
 from .ai.policy import may_auto_apply
 from .inventory import Actor
@@ -52,7 +52,7 @@ MAX_FINDINGS = 50
 LINE_CHARS = 300
 
 
-def _authoritative(message: ChatMessage | None, host: str | None) -> bool:
+def _authoritative(message: ChatMessage | None, host) -> bool:
     """A line the shop can act on without a person: from the host or the platform.
 
     Not a win read from the video player: it is the platform, but all it says is who won,
@@ -60,7 +60,7 @@ def _authoritative(message: ChatMessage | None, host: str | None) -> bool:
     if message is None or message.source == "player":
         return False
     author = (message.username or "").strip().lower()
-    return author == "" or (bool(host) and author == (host or "").strip().lower())
+    return author == "" or author in hosts.as_set(host)
 
 
 CANCEL_WORDS = re.compile(
@@ -78,7 +78,7 @@ def _corroborated(show: Show, seq, buyer: str) -> bool:
     m = db.session.scalar(
         select(ChatMessage).where(ChatMessage.show_id == show.id, ChatMessage.seq == seq)
     )
-    host = show.organization.host_username
+    host = hosts.of_org(show.organization)
     if not _authoritative(m, host):
         return False
     # A line that reads as a win is not evidence that the win was cancelled or unpaid.
@@ -250,7 +250,7 @@ def consult_review_item(item: ReviewItem) -> None:
     if item.status is not ReviewStatus.open or item.message is None:
         return
     show = db.session.get(Show, item.show_id)
-    host = show.organization.host_username if show else None
+    host = hosts.words(hosts.of_org(show.organization)) if show else None
     if item.reason == "low_confidence":
         d = ask(
             "classify_line",
@@ -482,7 +482,7 @@ def audit_show(show_id: int) -> dict:
     ).all()
     lines.reverse()
     payload = {
-        "host": show.organization.host_username,
+        "host": hosts.words(hosts.of_org(show.organization)),
         "openSales": [
             {
                 "id": s.id,

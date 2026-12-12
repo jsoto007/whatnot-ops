@@ -27,7 +27,7 @@ from ..models import (
     Show,
     Sku,
 )
-from . import catalog, inventory, refunds, rules, sale_gifts
+from . import catalog, hosts, inventory, refunds, rules, sale_gifts
 from .inventory import Actor
 from .jobs import enqueue, handler, inline
 
@@ -727,6 +727,7 @@ def claim_order_sale(show: Show, ev: ParsedEvent) -> Sale | None:
         select(Sale)
         .where(
             Sale.organization_id == show.organization_id,
+            *_same_account(show),
             Sale.event_id.is_(None),
             Sale.external_order_id.is_not(None),
             Sale.status.in_(OPEN + (SaleStatus.paid, SaleStatus.fulfilled)),
@@ -922,6 +923,7 @@ def _declined_win(show: Show, ev: ParsedEvent, *, quiet: bool = False):
             .join(Show, Sale.show_id == Show.id)
             .where(
                 Sale.organization_id == show.organization_id,
+                *_same_account(show),
                 Show.show_date == show.show_date,
                 func.lower(Sale.buyer_username) == ev.buyer_username.lower(),
                 Sale.price_cents == ev.price_cents,
@@ -943,6 +945,7 @@ def _declined_win(show: Show, ev: ParsedEvent, *, quiet: bool = False):
                     .join(Show, Sale.show_id == Show.id)
                     .where(
                         Sale.organization_id == show.organization_id,
+                        *_same_account(show),
                         Show.show_date == show.show_date,
                         func.lower(Sale.buyer_username) == ev.buyer_username.lower(),
                         Sale.external_order_id.is_not(None),
@@ -1472,9 +1475,7 @@ def _lock_show(show_id: int, *, wait: bool = False) -> bool:
     )
 
 
-def process_show(
-    show_id: int, *, reparse: bool = False, host: str | None = None, wait: bool = False
-) -> Stats:
+def process_show(show_id: int, *, reparse: bool = False, host=None, wait: bool = False) -> Stats:
     """Parse the show's unparsed lines in the caller's transaction. When another transaction
     is parsing the same show: raises ParseBusy having changed nothing, or with `wait` waits
     for it to finish (inline jobs, which have no queue to come back through)."""
@@ -1484,7 +1485,7 @@ def process_show(
     if not _lock_show(show.id, wait=wait):
         raise ParseBusy(f"show {show_id} is being parsed")
     stats = Stats()
-    host = host or show.organization.host_username
+    host = host or hosts.of_org(show.organization)
     if reparse:
         dead = db.session.scalars(
             select(ParsedEvent).where(
@@ -1764,13 +1765,24 @@ def _lock_buyer(org_id: int, buyer: str) -> None:
     )
 
 
-def _player_sales_near(org_id: int, buyer: str, at, window):
+def _same_account(show: Show) -> list:
+    """Keeps a shop-wide "same win" lookup on the Whatnot account `show` is on: a buyer may
+    win on both of the shop's accounts the same evening (whatnot/accounts.py)."""
+    from .whatnot import accounts
+
+    return accounts.same_account(show, Sale.show_id)
+
+
+def _player_sales_near(show: Show, buyer: str, at, window):
+    """Sales made from a laptop line of this buyer close in time, in any show of the shop
+    on the same Whatnot account as `show`."""
     return (
         select(Sale, ChatMessage)
         .join(ParsedEvent, Sale.event_id == ParsedEvent.id)
         .join(ChatMessage, ParsedEvent.message_id == ChatMessage.id)
         .where(
-            Sale.organization_id == org_id,
+            Sale.organization_id == show.organization_id,
+            *_same_account(show),
             Sale.status.in_(OPEN + (SaleStatus.paid, SaleStatus.fulfilled)),
             func.lower(Sale.buyer_username) == (buyer or "").lower(),
             ChatMessage.captured_at.between(at - window, at + window),
@@ -1781,7 +1793,7 @@ def _player_sales_near(org_id: int, buyer: str, at, window):
 def _player_win_near(show: Show, buyer: str, m: ChatMessage) -> Sale | None:
     """A player-win sale for this buyer, in any show of the shop, close in time: a chat line
     in a recording without player rows (another laptop) is then the same win again."""
-    q = _player_sales_near(show.organization_id, buyer, m.captured_at, CHAT_DUPLICATE_WINDOW)
+    q = _player_sales_near(show, buyer, m.captured_at, CHAT_DUPLICATE_WINDOW)
     q = q.where(ParsedEvent.rule == "player_win").order_by(Sale.id).limit(1)
     found = db.session.execute(q).first()
     return found[0] if found else None
@@ -1818,6 +1830,7 @@ def _same_win_elsewhere(show: Show, ev: ParsedEvent, m: ChatMessage) -> Sale | N
         .exists()
     )
     near = [~claimed]
+    account = _same_account(show)
     if m.device_id is not None:
         near.append(or_(ChatMessage.device_id.is_(None), ChatMessage.device_id != m.device_id))
 
@@ -1833,6 +1846,7 @@ def _same_win_elsewhere(show: Show, ev: ParsedEvent, m: ChatMessage) -> Sale | N
             .join(ChatMessage, ParsedEvent.message_id == ChatMessage.id)
             .where(
                 Sale.organization_id == show.organization_id,
+                *account,
                 Sale.show_id != show.id,
                 ParsedEvent.rule == "player_win",
                 func.lower(Sale.buyer_username) == ev.buyer_username.lower(),
@@ -1922,9 +1936,7 @@ def _review_chat_copy(show: Show, m: ChatMessage, ev: ParsedEvent, prev: Sale, p
 def _flag_chat_sale_for_the_same_win(show: Show, sale: Sale, m: ChatMessage) -> None:
     """A sale the rules made from a chat line close in time to this player win, in this show
     or another laptop's, is probably the same win: ask, never cancel."""
-    q = _player_sales_near(
-        show.organization_id, sale.buyer_username, m.captured_at, CHAT_DUPLICATE_WINDOW
-    )
+    q = _player_sales_near(show, sale.buyer_username, m.captured_at, CHAT_DUPLICATE_WINDOW)
     q = q.where(Sale.id != sale.id, ChatMessage.source == "chat", Sale.status.in_(CLOSABLE))
     for chat_sale, chat_line in db.session.execute(q).all():
         if chat_sale.show_id == show.id and chat_line.seq > m.seq:

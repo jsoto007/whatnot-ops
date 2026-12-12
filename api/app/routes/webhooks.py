@@ -5,7 +5,7 @@ it counts against the sender's address, so guessing the secret is slow; a signed
 never rate limited (a busy show sends many, all from Whatnot's few addresses).
 """
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, jsonify, request
 
 from ..services import ratelimit
 from ..services.whatnot import webhooks
@@ -18,8 +18,8 @@ _BAD = "whatnot-webhook-bad"
 
 @bp.post("/whatnot")
 def whatnot():
-    secret = current_app.config.get("WHATNOT_WEBHOOK_SECRET")
-    if not secret:
+    keys = webhooks.secrets()
+    if not keys:
         return jsonify({"error": "not found"}), 404  # webhooks are not set up here
     key = f"{_BAD}:ip:{ratelimit.client_ip()}"
     if ratelimit.peek(key, 60) >= BAD_PER_MIN:
@@ -31,7 +31,7 @@ def whatnot():
     raw = request.get_data(cache=False)
     if len(raw) > webhooks.MAX_BYTES:
         return jsonify({"error": "request body too large"}), 413
-    if not webhooks.verify(raw, request.headers, secret):
+    if not webhooks.verify_any(raw, request.headers, keys):
         try:
             ratelimit.hit(key, BAD_PER_MIN, 60)
         except ratelimit.RateLimited:

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '../../../components/Icon'
-import { ApiError, api, apiGet, type WhatnotNotice, type WhatnotStatus } from '../../../lib/api'
+import { ApiError, api, apiGet, type WhatnotAccountOffer, type WhatnotNotice, type WhatnotStatus } from '../../../lib/api'
 import { fmtWhen } from '../../../lib/format'
 import { otherAccountCount, whatnotNoticeWords, whatnotProblemLabel, whatnotSyncLabel } from '../../../lib/labels'
 
@@ -108,6 +108,8 @@ export function WhatnotConnection({ manage }: { manage: boolean }) {
           </div>
           {!manage && <p className="muted small">The shop's owner can change this.</p>}
 
+          <OtherAccounts status={s} manage={manage} />
+
           <h3>Live updates</h3>
           {!s.webhooks.configured ? (
             <p className="muted small" data-testid="whatnot-webhooks">
@@ -160,6 +162,110 @@ export function WhatnotConnection({ manage }: { manage: boolean }) {
       )}
       {error && <p className="form-error small">{error}</p>}
     </section>
+  )
+}
+
+/** The shop's further Whatnot accounts: one shop, one team and one inventory, with shows on
+ * several Whatnot accounts. Each is read with its own token (set on the server by the developer),
+ * starts in "Compare only", and has its own way with orders. Only the owner adds or removes one. */
+function OtherAccounts({ status, manage }: { status: WhatnotStatus; manage: boolean }) {
+  const qc = useQueryClient()
+  const [looking, setLooking] = useState(false)
+  const others = (status.accounts ?? []).filter((a) => !a.main && a.connected)
+  const offers = useQuery({
+    queryKey: ['whatnot', 'accounts-available'],
+    queryFn: () => apiGet<{ accounts: WhatnotAccountOffer[] }>('/api/whatnot/accounts/available'),
+    enabled: manage && looking,
+  })
+  const done = (s: WhatnotStatus) => {
+    qc.setQueryData(['whatnot'], s)
+    setLooking(false)
+    void qc.invalidateQueries({ queryKey: ['whatnot', 'accounts-available'] })
+    void qc.invalidateQueries({ queryKey: ['nav-counts'] })
+  }
+  const add = useMutation({ mutationFn: (key: string) => api<WhatnotStatus>('POST', '/api/whatnot/accounts', { key }), onSuccess: done })
+  const remove = useMutation({ mutationFn: (id: number) => api<WhatnotStatus>('DELETE', `/api/whatnot/accounts/${id}`), onSuccess: done })
+  const mode = useMutation({
+    mutationFn: (v: { id: number; ordersMode: 'shadow' | 'auto' }) => api<WhatnotStatus>('PATCH', '/api/whatnot/settings', { connectionId: v.id, ordersMode: v.ordersMode }),
+    onSuccess: (s) => qc.setQueryData(['whatnot'], s),
+  })
+  const failed = add.error ?? remove.error ?? mode.error ?? offers.error
+  const error = failed instanceof ApiError ? failed.message : failed ? 'That did not work. Try again.' : null
+  if (!others.length && !manage) return null
+  const busy = add.isPending || remove.isPending || mode.isPending
+
+  return (
+    <div data-testid="whatnot-accounts">
+      <h3>Other Whatnot accounts</h3>
+      <p className="muted small">Shows on another of your Whatnot accounts use the same team, inventory and shelves. Each account has its own access token on the server.</p>
+      {others.length > 0 && (
+        <ul className="whatnot-accounts" data-testid="whatnot-other-accounts">
+          {others.map((a) => (
+            <li key={a.id} data-testid="whatnot-account">
+              <b>@{a.username}</b>
+              {a.problem ? (
+                <span className="form-error small">
+                  {' '}
+                  · <Icon name="help" size={14} /> {whatnotProblemLabel(a.problem)}
+                </span>
+              ) : (
+                a.lastCheckedAt && <span className="muted small"> · checked {fmtWhen(a.lastCheckedAt)}</span>
+              )}
+              <label className="small">
+                {' '}
+                Orders:{' '}
+                <select
+                  value={a.ordersMode}
+                  disabled={!manage || busy}
+                  onChange={(e) => mode.mutate({ id: a.id, ordersMode: e.target.value as 'shadow' | 'auto' })}
+                  data-testid="whatnot-account-mode"
+                >
+                  <option value="shadow">Compare only</option>
+                  <option value="auto">Apply as they arrive</option>
+                </select>
+              </label>
+              {manage && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(`Disconnect @${a.username}? Its orders and shipments stop arriving until you connect it again.`)) remove.mutate(a.id)
+                  }}
+                  data-testid="whatnot-account-remove"
+                >
+                  Disconnect
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {manage &&
+        (!looking ? (
+          <button type="button" className="btn" disabled={busy} onClick={() => setLooking(true)} data-testid="whatnot-account-add">
+            Add another Whatnot account
+          </button>
+        ) : offers.isPending ? (
+          <p className="muted small">Asking Whatnot which accounts the server can read…</p>
+        ) : offers.data && offers.data.accounts.length === 0 ? (
+          <p className="muted small" data-testid="whatnot-account-none">
+            The server has no access token for another Whatnot account. Your developer adds one first; then connect it here.
+          </p>
+        ) : (
+          <div className="btns" data-testid="whatnot-account-offers">
+            {offers.data?.accounts.map((o) => (
+              <button key={o.key} type="button" className="btn primary" disabled={busy} onClick={() => add.mutate(o.key)} data-testid="whatnot-account-connect">
+                Connect @{o.username}
+              </button>
+            ))}
+            <button type="button" className="btn ghost" onClick={() => setLooking(false)}>
+              Cancel
+            </button>
+          </div>
+        ))}
+      {error && <p className="form-error small">{error}</p>}
+    </div>
   )
 }
 

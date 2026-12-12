@@ -18,6 +18,7 @@ from app.models import (
     Job,
     Organization,
     RateLimit,
+    Show,
     WhatnotConnection,
     WhatnotEvent,
     WhatnotOrder,
@@ -77,12 +78,44 @@ def test_the_migration_adds_and_drops_the_account_columns(app):
             u["name"] for u in inspect(db.engine).get_unique_constraints("whatnot_sync_state")
         }
         assert "uq_whatnot_sync_org_conn_resource" in sync_keys
-        # The one-row-per-shop keys an older release names are still there.
-        assert "uq_whatnot_sync_org_resource" in sync_keys
+        # At head (0047) the one-account keys are gone: a row per account, several accounts.
+        assert "uq_whatnot_sync_org_resource" not in sync_keys
         uniques = {
             u["name"] for u in inspect(db.engine).get_unique_constraints("whatnot_connections")
         }
-        assert "uq_whatnot_connections_org" in uniques
+        assert "uq_whatnot_connections_org" not in uniques
+
+
+def _keys(table: str) -> set[str]:
+    return {u["name"] for u in inspect(db.engine).get_unique_constraints(table)}
+
+
+def test_0047_puts_the_one_account_keys_back_only_while_no_shop_has_two(app, world):
+    """Down to 0046 brings the one-account keys back; with a shop on two accounts it refuses
+    and changes nothing. Always left at head."""
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+        try:
+            downgrade(revision="3542696ee9f1")
+            assert "uq_whatnot_sync_org_resource" in _keys("whatnot_sync_state")
+            assert "uq_whatnot_connections_org" in _keys("whatnot_connections")
+        finally:
+            upgrade()
+        assert "uq_whatnot_connections_org" not in _keys("whatnot_connections")
+        for seller in ("1000001", "1000002"):
+            db.session.add(WhatnotConnection(organization_id=world["org"], seller_id=seller))
+        db.session.commit()
+        db.session.remove()
+        db.engine.dispose()
+        try:
+            # Flask-Migrate logs the migration's refusal and exits 1.
+            with pytest.raises(SystemExit):
+                downgrade(revision="3542696ee9f1")
+            assert "uq_whatnot_connections_org" not in _keys("whatnot_connections")
+        finally:
+            upgrade()
+        assert "uq_whatnot_connections_org" not in _keys("whatnot_connections")
 
 
 # ---------- what an account reads carries it ----------
@@ -299,35 +332,27 @@ def test_a_refused_read_is_remembered_with_its_account(app, acct):
 
 
 def test_a_refused_read_is_remembered_once_the_old_key_is_gone(app, acct):
-    """The next release drops the one-row-per-shop key while this code may still run (a
-    deploy's old worker): noting a refused read names no key, so it keeps working, and still
-    keeps one row per kind of reading."""
+    """Migration 0047 dropped the one-row-per-shop key: noting a refused read names no key,
+    so it keeps working, and still keeps one row per kind of reading."""
     from app.services.whatnot.client import Unauthorized
 
     org, cid = acct["org"], acct["conn"]
     with app.app_context():
-        with db.engine.begin() as c:
-            c.execute(
-                text("ALTER TABLE whatnot_sync_state DROP CONSTRAINT uq_whatnot_sync_org_resource")
+        gone = db.session.scalar(
+            text(
+                "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_whatnot_sync_org_resource'"
             )
-        try:
-            connection.note_failure(org, Unauthorized("no"), "orders", cid)
-            connection.note_failure(org, Unauthorized("no"), "orders", cid)
-            rows = db.session.scalars(
-                select(WhatnotSyncState).where(
-                    WhatnotSyncState.organization_id == org, WhatnotSyncState.resource == "orders"
-                )
-            ).all()
-            assert [(r.connection_id, bool(r.last_error)) for r in rows] == [(cid, True)]
-        finally:
-            db.session.rollback()
-            with db.engine.begin() as c:
-                c.execute(
-                    text(
-                        "ALTER TABLE whatnot_sync_state ADD CONSTRAINT "
-                        "uq_whatnot_sync_org_resource UNIQUE (organization_id, resource)"
-                    )
-                )
+        )
+        assert gone == 0
+        connection.note_failure(org, Unauthorized("no"), "orders", cid)
+        connection.note_failure(org, Unauthorized("no"), "orders", cid)
+        rows = db.session.scalars(
+            select(WhatnotSyncState).where(
+                WhatnotSyncState.organization_id == org, WhatnotSyncState.resource == "orders"
+            )
+        ).all()
+        assert [(r.connection_id, bool(r.last_error)) for r in rows] == [(cid, True)]
+        db.session.rollback()
 
 
 def test_reading_an_order_again_fills_in_its_account_and_moves_no_money(app, acct):
@@ -372,3 +397,93 @@ def test_reading_an_order_again_fills_in_its_account_and_moves_no_money(app, acc
         db.session.refresh(order)
         assert order.connection_id == cid
         assert {k: getattr(order, k) for k in money} == before
+
+
+# ---------- rows an older release left with no account (one-account shop) ----------
+
+
+def _left_by_older_release(org_id: int, resource: str, **values) -> None:
+    db.session.add(
+        WhatnotSyncState(organization_id=org_id, resource=resource, connection_id=None, **values)
+    )
+    db.session.commit()
+
+
+def test_a_show_list_read_by_an_older_release_still_counts_as_read(app, acct):
+    """The "recorded on another Whatnot account" warning needs the show list read; the read
+    an older release wrote with no account is the first account's."""
+    now = datetime.now(UTC)
+    with app.app_context():
+        show = db.session.get(Show, acct["show"])
+        show.started_at = now - timedelta(hours=3)
+        show.source_url = "https://www.whatnot.com/live/7b0c2f9e-3d1a-4c55-9e0b-5a6f00c0ffee"
+        db.session.commit()
+        _left_by_older_release(acct["org"], "shows", last_ok_at=now)
+        assert [s.id for s in sync.other_accounts(acct["org"])] == [acct["show"]]
+
+
+def test_a_working_token_clears_a_refusal_an_older_release_noted(app, acct):
+    with app.app_context():
+        _left_by_older_release(acct["org"], "ledger", last_error="Unauthorized unauthenticated")
+        connection.note_ok(db.session.get(WhatnotConnection, acct["conn"]))
+        db.session.commit()
+        row = db.session.scalar(
+            select(WhatnotSyncState).where(WhatnotSyncState.resource == "ledger")
+        )
+        assert row.last_error is None
+
+
+def test_two_leftover_rows_of_one_reading_never_stop_the_others_being_adopted(app, acct):
+    """An older release racing during the deploy can leave two rows of one reading with no
+    account: adoption leaves those two and still gives every other row its account."""
+    with app.app_context():
+        _left_by_older_release(acct["org"], "catalog")
+        _left_by_older_release(acct["org"], "catalog")
+        db.session.add(WhatnotShow(organization_id=acct["org"], whatnot_id="1000000099"))
+        db.session.commit()
+        assert connection.adopt_orphans(acct["org"]) >= 1
+        db.session.expire_all()
+        show = db.session.scalar(select(WhatnotShow).where(WhatnotShow.whatnot_id == "1000000099"))
+        assert show.connection_id == acct["conn"]
+        state = connection.sync_state(acct["org"], "catalog", acct["conn"])
+        assert state.connection_id == acct["conn"]  # one of the two is taken when next used
+
+
+def test_0047_comes_back_down_on_a_one_account_shop_with_leftover_rows(app, acct):
+    """Rows an older release left with no account beside the account's own, or two of one
+    reading: on a one-account shop the downgrade keeps one row per reading and goes through.
+    Always left at head."""
+    now = datetime.now(UTC)
+    with app.app_context():
+        db.session.add_all(
+            [
+                WhatnotSyncState(
+                    organization_id=acct["org"], resource="shows", connection_id=acct["conn"]
+                ),
+                WhatnotSyncState(organization_id=acct["org"], resource="shows"),
+                WhatnotSyncState(organization_id=acct["org"], resource="catalog", last_ok_at=now),
+                WhatnotSyncState(organization_id=acct["org"], resource="catalog"),
+            ]
+        )
+        db.session.commit()
+        db.session.remove()
+        db.engine.dispose()
+        try:
+            downgrade(revision="3542696ee9f1")
+            assert "uq_whatnot_sync_org_resource" in _keys("whatnot_sync_state")
+            rows = db.session.execute(
+                select(
+                    WhatnotSyncState.resource,
+                    WhatnotSyncState.connection_id,
+                    WhatnotSyncState.last_ok_at,
+                )
+                .where(WhatnotSyncState.resource.in_(("shows", "catalog")))
+                .order_by(WhatnotSyncState.resource)
+            ).all()
+            assert [(r, c, at is not None) for r, c, at in rows] == [
+                ("catalog", None, True),
+                ("shows", acct["conn"], False),
+            ]
+        finally:
+            db.session.remove()
+            upgrade()

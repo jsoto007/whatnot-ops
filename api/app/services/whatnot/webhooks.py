@@ -1,7 +1,10 @@
 """Webhook deliveries from Whatnot (Standard Webhooks).
 
-A delivery is trusted only after its signature checks out: an HMAC-SHA256, keyed with the
-app's webhook secret, over `{webhook-id}.{webhook-timestamp}.{raw body}`. Then it is stored
+A delivery is trusted only after its signature checks out: an HMAC-SHA256, keyed with one
+of the server's webhook secrets (one per Whatnot account: `WHATNOT_WEBHOOK_SECRET`, then
+`WHATNOT_WEBHOOK_SECRET_<NAME>`), over `{webhook-id}.{webhook-timestamp}.{raw body}`. The
+event's account is the seller its body names (`accept`), never the secret that signed it:
+handlers read everything again with that account's own token. Then it is stored
 once (retries send the same `webhook-id`) and handed to a job; the route answers at once,
 because Whatnot waits five seconds and treats anything slower as a failure.
 
@@ -28,6 +31,7 @@ from ...models import WhatnotEvent
 from .. import jobs
 from . import connection
 from .client import NotConfigured, NotConnected, Unauthorized, when
+from .tokens import TokenMissing
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +52,23 @@ def on(*topics: str):
         return fn
 
     return deco
+
+
+def secrets() -> list[str]:
+    """Every webhook secret on this server: the first account's, then the named ones."""
+    from flask import current_app
+
+    cfg = current_app.config
+    named = cfg.get("WHATNOT_WEBHOOK_SECRETS") or {}
+    return [s for s in (cfg.get("WHATNOT_WEBHOOK_SECRET"), *named.values()) if s]
+
+
+def verify_any(raw: bytes, headers, keys: list[str]) -> bool:
+    """`verify` against each secret, every one of them tried (no early exit)."""
+    ok = False
+    for secret in keys:
+        ok = verify(raw, headers, secret) or ok
+    return ok
 
 
 def _key(secret: str) -> bytes | None:
@@ -203,9 +224,15 @@ def handle_event(payload: dict) -> None:
             # A handler that returned is no proof the token works: many return before any call
             # to Whatnot. The reads that do call it (`sync._run`) are what end a problem.
         except (NotConnected, NotConfigured, Unauthorized) as e:
-            org_id = event.organization_id
+            org_id, cid = event.organization_id, event.connection_id
             db.session.rollback()
-            connection.note_failure(org_id, e, _resource_of(event.topic))
+            if isinstance(e, TokenMissing):
+                # No token here for the event's account: said on that account (its reads
+                # wait for a developer to add it); the event itself cannot be acted on.
+                connection.flag_missing(org_id, cid)
+            else:
+                # The event's own account: another account's token is not the one refused.
+                connection.note_failure(org_id, e, _resource_of(event.topic), cid)
             event = db.session.get(WhatnotEvent, payload.get("event_id"))
             event.status, event.error = "failed", type(e).__name__
     event.processed_at = datetime.now(UTC)

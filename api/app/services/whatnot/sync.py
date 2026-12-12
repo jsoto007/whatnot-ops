@@ -18,7 +18,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import case, delete, func, literal_column, select, update
+from sqlalchemy import case, delete, func, literal_column, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ...db import db
@@ -35,7 +35,7 @@ from ...models import (
 )
 from .. import jobs, text
 from ..showdate import show_date
-from . import connection, showend, webhooks
+from . import accounts, connection, showend, webhooks
 from .client import (
     MAX_CENTS,
     Forbidden,
@@ -50,6 +50,7 @@ from .client import (
     when,
     worked,
 )
+from .tokens import TokenMissing
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +153,27 @@ def _str(value, limit: int) -> str | None:
 # ---------- shows ----------
 
 
+def same_account(model, stmt):
+    """For ON CONFLICT … DO UPDATE … WHERE: the row held is this account's (or has none yet).
+    Whatnot's ids are platform-wide, so one id read by two accounts should never happen; if
+    it does, the row stays the first account's and the other read writes nothing."""
+    return (
+        model.connection_id.is_(None)
+        | stmt.excluded.connection_id.is_(None)
+        | (model.connection_id == stmt.excluded.connection_id)
+    )
+
+
+def _collision(kind: str, whatnot_id: str, held: int, reading: int) -> None:
+    log.warning(
+        "whatnot %s %s is held for account %s and was read with account %s: left as it is",
+        kind,
+        whatnot_id,
+        held,
+        reading,
+    )
+
+
 def upsert_show(org_id: int, data: dict, connection_id: int | None = None) -> WhatnotShow | None:
     """Store what Whatnot says about a show, stamped with the account that read it
     (`connection_id`, the reading client's). A show keeps the account it was first
@@ -178,6 +200,9 @@ def upsert_show(org_id: int, data: dict, connection_id: int | None = None) -> Wh
         )
     if row.connection_id is None and connection_id is not None:
         row.connection_id = connection_id  # one an older release stored
+    elif connection_id is not None and row.connection_id != connection_id:
+        _collision("show", whatnot_id, row.connection_id, connection_id)
+        return None
     status = _str(data.get("status"), 16)
     if status:
         if (
@@ -289,11 +314,34 @@ def _known_streams(org_id: int) -> set[str]:
 
 
 def _shows_read_at(org_id: int) -> datetime | None:
-    return db.session.scalar(
-        select(WhatnotSyncState.last_ok_at).where(
-            WhatnotSyncState.organization_id == org_id, WhatnotSyncState.resource == "shows"
-        )
+    """When every connected account's show list had last been read (the oldest of them):
+    a stream is "not listed" only once each account's list was read after it began."""
+    first = (
+        select(func.min(WhatnotConnection.id))
+        .where(WhatnotConnection.organization_id == org_id)
+        .scalar_subquery()
     )
+    rows = db.session.execute(
+        select(WhatnotConnection.id, func.max(WhatnotSyncState.last_ok_at))
+        .outerjoin(
+            WhatnotSyncState,
+            (WhatnotSyncState.organization_id == org_id)
+            & (WhatnotSyncState.resource == "shows")
+            # Its own row, or one an older release wrote with no account (the first's).
+            & (
+                (WhatnotSyncState.connection_id == WhatnotConnection.id)
+                | (WhatnotSyncState.connection_id.is_(None) & (WhatnotConnection.id == first))
+            ),
+        )
+        .where(
+            WhatnotConnection.organization_id == org_id,
+            WhatnotConnection.disconnected_at.is_(None),
+        )
+        .group_by(WhatnotConnection.id)
+    ).all()
+    if not rows or any(at is None for _, at in rows):
+        return None
+    return min(at for _, at in rows)
 
 
 def other_accounts(org_id: int) -> list[Show]:
@@ -393,6 +441,16 @@ def link_recordings(org_id: int) -> int:
     linked = 0
     sure: set[int] = set()  # Whatnot shows a recording is tied to by its own address
     known = _known_streams(org_id)
+    # A shop on several Whatnot accounts: the clock ties a recording only to a show of its
+    # own account (the seller the laptop read off the page), and a recording whose account
+    # is not known only when every show live at the time is on one account.
+    several = accounts.several(org_id)
+    first = connection.get(org_id)
+    first_id = first.id if first is not None else None
+
+    def account_of_ws(ws: WhatnotShow):
+        return ws.connection_id if ws.connection_id is not None else first_id
+
     for rec in recordings:
         stream = _stream_of(rec.source_url)
         if stream is not None and stream not in known:
@@ -417,12 +475,16 @@ def link_recordings(org_id: int) -> int:
         rec_start, rec_end = _recording_window(rec)
         best: tuple[float, WhatnotShow] | None = None
         address = (rec.source_url or "").lower()
+        own_account = accounts.account_of_channel(org_id, rec.channel) if several else None
+        live_accounts: set = set()
         for ws in candidates:
             if address and ws.whatnot_id.lower() in address:
                 best = (float("inf"), ws)
                 break
             if elsewhere and ws.id in recorded:
                 continue  # this show has its own recording, and this is not it
+            if own_account is not None and account_of_ws(ws) != own_account:
+                continue  # another of the shop's accounts: never by the clock
             # The earliest the show can have been live. `started_at` may only be its first
             # order (the show began at or before it); the scheduled time is a rough guess.
             began = ws.begins_at
@@ -431,8 +493,18 @@ def link_recordings(org_id: int) -> int:
             exact = ws.started_at is not None and began == ws.started_at
             start = began - (RECORDING_LEAD if exact else RECORDING_LEAD_SCHEDULED)
             seconds = _overlap(rec_start, rec_end + timedelta(minutes=1), start, until[id(ws)])
+            if seconds > 0:
+                live_accounts.add(account_of_ws(ws))
             if seconds > 0 and (best is None or seconds > best[0]):
                 best = (seconds, ws)
+        if (
+            several
+            and own_account is None
+            and best is not None
+            and best[0] != float("inf")
+            and len(live_accounts) > 1
+        ):
+            best = None  # shows of two accounts were live: the clock cannot tell which
         target = best[1].id if best else None
         if target is not None and best[0] == float("inf"):
             sure.add(target)  # new or not: the address may have arrived after the tie
@@ -642,7 +714,8 @@ def upsert_order(
                 WhatnotOrder.whatnot_updated_at.is_(None)
                 | newer.is_(None)
                 | (newer >= WhatnotOrder.whatnot_updated_at)
-            ),
+            )
+            & same_account(WhatnotOrder, stmt),
         ).returning(WhatnotOrder.id, literal_column("(xmax = 0)").label("inserted"))
     ).first()
     # New is what THIS statement did (an insert), not what a select before it saw: two
@@ -652,12 +725,18 @@ def upsert_order(
     row_id = got.id if got is not None else None
     if row_id is None:
         # Ours is not the newer copy: nothing was written; the order is the one held.
-        row_id = db.session.scalar(
-            select(WhatnotOrder.id).where(
+        held = db.session.execute(
+            select(WhatnotOrder.id, WhatnotOrder.connection_id).where(
                 WhatnotOrder.organization_id == org_id,
                 WhatnotOrder.whatnot_id == values["whatnot_id"],
             )
-        )
+        ).first()
+        if held is None:
+            return None, False
+        row_id = held.id
+        if connection_id is not None and held.connection_id not in (None, connection_id):
+            _collision("order", values["whatnot_id"], held.connection_id, connection_id)
+            return None, False
     elif values["status"] in ("cancelled", "failed"):
         # Nothing to pack any more: its lots leave the order slips' pick list.
         from ...models import WhatnotLot
@@ -763,11 +842,17 @@ def sync_orders_of(org_id: int, client: WhatnotClient, shows: list[WhatnotShow])
     `store_order`) and the shows are not marked read."""
     if not shows:
         return {"seen": 0, "new": 0}
+    cid = client.connection_id
+    if cid is not None and any(ws.connection_id not in (cid, None) for ws in shows):
+        # This account's order list holds none of another account's orders: reading down to
+        # that show's start would mark it read in full with none of its orders, and its paid
+        # sales would then be called out as having no order.
+        raise ValueError("an account's order read was given another account's show")
     fallback = datetime.now(UTC) - timedelta(days=2)
     floors = {ws.id: (ws.begins_at - SHOW_LEAD) if ws.begins_at else fallback for ws in shows}
     floor = min(floors.values())
     began = datetime.now(UTC)
-    air = on_air_now(org_id)
+    air = on_air_now(org_id, cid)
     limit = MAX_NEW_ORDERS_ON_AIR if air else MAX_NEW_ORDERS
     seen = new = 0
     oldest: datetime | None = None  # the oldest order time met: how far down the read got
@@ -883,6 +968,7 @@ def refresh_open_orders(org_id: int, client: WhatnotClient) -> int:
         select(WhatnotOrder.whatnot_id)
         .where(
             WhatnotOrder.organization_id == org_id,
+            _of_account(WhatnotOrder, client.connection_id),
             WhatnotOrder.status.in_(OPEN_ORDER_STATUSES),
             WhatnotOrder.ordered_at >= since,
         )
@@ -944,18 +1030,44 @@ def _after_orders(org_id: int, show_ids: set[str | None], client=None) -> None:
         except Exception:  # noqa: BLE001 - a listing not read never stops the orders
             log.exception("whatnot listings of new orders not read for shop %s", org_id)
     buyers.schedule_link(org_id)
-    queue_apply(org_id, show_ids)
+    queue_apply(org_id, show_ids, client.connection_id if client is not None else None)
 
 
-def queue_apply(org_id: int, show_ids) -> None:
-    """In "auto" mode, queue the apply of each of these Whatnot shows' orders (one queued
-    job per show). Whoever stores an order the app had not seen calls this: the order is
-    applied whether it came from a list read, a webhook or a parcel."""
-    conn = connection.active(org_id)
-    if conn is None or conn.orders_mode != "auto":
+def queue_apply(org_id: int, show_ids, connection_id: int | None = None) -> None:
+    """Queue the apply of each of these Whatnot shows' orders (one queued job per show) when
+    the show's own account applies them as they arrive ("auto"). Whoever stores an order the
+    app had not seen calls this: the order is applied whether it came from a list read, a
+    webhook or a parcel. A show the app has not stored yet goes by `connection_id` (the
+    account that read its order), else the shop's first."""
+    show_ids = [s for s in show_ids if s]
+    if not show_ids:
         return
+    held = dict(
+        db.session.execute(
+            select(WhatnotShow.whatnot_id, WhatnotShow.connection_id).where(
+                WhatnotShow.organization_id == org_id, WhatnotShow.whatnot_id.in_(show_ids)
+            )
+        ).all()
+    )
+    auto = set(
+        db.session.scalars(
+            select(WhatnotConnection.id).where(
+                WhatnotConnection.organization_id == org_id,
+                WhatnotConnection.disconnected_at.is_(None),
+                WhatnotConnection.orders_mode == "auto",
+            )
+        )
+    )
+    if not auto:
+        return
+    first = None
     for whatnot_show_id in show_ids:
-        if whatnot_show_id:
+        account = held.get(whatnot_show_id) or connection_id
+        if account is None:
+            if first is None:
+                first = connection.active(org_id)
+            account = first.id if first is not None else None
+        if account in auto:
             jobs.enqueue(
                 "whatnot_apply_show",
                 {"org_id": org_id, "whatnot_show_id": whatnot_show_id},
@@ -1014,7 +1126,7 @@ def _on_show(event: WhatnotEvent) -> None:
         # Every order of the show, read once more now that no more can come.
         jobs.enqueue(
             "whatnot_sync_show",
-            {"org_id": org_id, "whatnot_show_id": ws.whatnot_id},
+            {"org_id": org_id, "whatnot_show_id": ws.whatnot_id, "connection_id": ws.connection_id},
             org_id=org_id,
             dedupe_key=f"whatnot_sync_show:{org_id}:{ws.whatnot_id}",
             delay_s=30,
@@ -1050,8 +1162,13 @@ def _run(
         counts = fn()
     except WhatnotError as e:
         db.session.rollback()
-        optional = not flag and isinstance(e, Forbidden)
-        if not optional:
+        # No token on this server for the account: flagged, and nothing to retry until a
+        # developer adds it (the other accounts' reads go on).
+        missing = isinstance(e, TokenMissing)
+        optional = (not flag and isinstance(e, Forbidden)) or missing
+        if missing:
+            connection.flag_missing(org_id, connection_id)
+        elif not optional:
             connection.note_failure(org_id, e, resource, connection_id)
         state = connection.sync_state(org_id, resource, connection_id)
         state.last_error = f"{type(e).__name__} {e.problem}".strip()[:240]
@@ -1067,7 +1184,9 @@ def _run(
     if isinstance(counts, dict):
         state.counts = counts
     # A rejected token or a missing permission that this kind of read had hit is over.
-    connection.settle(org_id, resource, before, worked=worked() > answered)
+    connection.settle(
+        org_id, resource, before, worked=worked() > answered, connection_id=connection_id
+    )
     return counts
 
 
@@ -1096,10 +1215,17 @@ def _attempt(
 @jobs.handler("whatnot_sync_show")
 def sync_show_job(payload: dict) -> None:
     org_id, whatnot_show_id = payload["org_id"], payload["whatnot_show_id"]
+    if payload.get("connection_id") is None:
+        # Queued before jobs named an account: the stored show's own, else the shop's first.
+        held = _show_row(org_id, whatnot_show_id)
+        payload = {**payload, "connection_id": held.connection_id if held else None}
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
+    cid = client.connection_id
 
     def read():
         ws = sync_show(org_id, client, whatnot_show_id)
@@ -1109,12 +1235,12 @@ def sync_show_job(payload: dict) -> None:
         link_recordings(org_id)
         return sync_show_orders(org_id, client, ws)
 
-    _run(org_id, "orders", read, connection_id=client.connection_id)
+    _run(org_id, "orders", read, connection_id=cid)
     _after_orders(org_id, {whatnot_show_id}, client)
     from . import results, shipping
 
-    shipping.schedule(org_id, whatnot_show_id)  # and the parcels those orders are in
-    results.schedule_results(org_id, whatnot_show_id)  # and how Whatnot says the show did
+    shipping.schedule(org_id, whatnot_show_id, cid)  # and the parcels those orders are in
+    results.schedule_results(org_id, whatnot_show_id, cid)  # and how Whatnot says it did
 
 
 def history(conn: WhatnotConnection, ws: WhatnotShow) -> bool:
@@ -1135,14 +1261,32 @@ def history(conn: WhatnotConnection, ws: WhatnotShow) -> bool:
     return over is None or over < line
 
 
-def on_air_now(org_id: int) -> bool:
-    """Whether a show of this shop is on air right now (see `on_air`)."""
+def on_air_now(org_id: int, connection_id: int | None = None) -> bool:
+    """Whether a show of this account (none named: of any of the shop's accounts) is on air
+    right now (see `on_air`)."""
     return on_air(
         db.session.scalars(
             select(WhatnotShow).where(
-                WhatnotShow.organization_id == org_id, WhatnotShow.status.in_(ACTIVE)
+                WhatnotShow.organization_id == org_id,
+                WhatnotShow.status.in_(ACTIVE),
+                *((_of_account(WhatnotShow, connection_id),) if connection_id else ()),
             )
         ).all()
+    )
+
+
+def _of_account(model, connection_id: int | None):
+    """A Whatnot row read with this account. A row an older release stored with no account
+    (until the timer gives it one) counts as the shop's first account's."""
+    if connection_id is None:
+        return true()
+    first = (
+        select(func.min(WhatnotConnection.id))
+        .where(WhatnotConnection.organization_id == model.organization_id)
+        .scalar_subquery()
+    )
+    return (model.connection_id == connection_id) | (
+        model.connection_id.is_(None) & (first == connection_id)
     )
 
 
@@ -1152,7 +1296,7 @@ def on_air(shows, now: datetime | None = None) -> bool:
     return showend.on_air(shows, now)
 
 
-def begin_repair(org_id: int) -> datetime | None:
+def begin_repair(org_id: int, connection_id: int | None = None) -> datetime | None:
     """The moment of the shop's one-time repair of reads the old catch-up cap spoiled, made
     the first time it is asked for; None for a shop that never asked (tests that look at
     `_unread_shows` alone). Until 2026-11-19 a catch-up that reached its 3,000-order cap
@@ -1164,14 +1308,16 @@ def begin_repair(org_id: int) -> datetime | None:
     held cost nothing (no items call); a catch-up that stops at its limit carries on next
     pass (`sync_orders_of`). These re-reads wait while a show is on air, like the late reads,
     and nothing about the shows is changed here: they stay read until the re-read."""
-    state = connection.sync_state(org_id, "repair:capped-reads")  # (":" keeps it off Settings)
+    state = connection.sync_state(org_id, "repair:capped-reads", connection_id)  # (":": hidden)
     if state.last_ok_at is None:
         state.last_ok_at = datetime.now(UTC)
         db.session.commit()
     return state.last_ok_at
 
 
-def _unread_shows(org_id: int, live: list[WhatnotShow]) -> list[WhatnotShow]:
+def _unread_shows(
+    org_id: int, live: list[WhatnotShow], connection_id: int | None = None
+) -> list[WhatnotShow]:
     """Ended shows whose orders the timer reads in full: never read since they ended, or
     (once, at each of `LATE_READS` after the end) not read since then, or short of the
     orders Whatnot's own results count. A card declined at the win and retried is a new order
@@ -1181,10 +1327,10 @@ def _unread_shows(org_id: int, live: list[WhatnotShow]) -> list[WhatnotShow]:
     anything."""
     now = datetime.now(UTC)
     # Over (Whatnot's end, else showend.py's), with that end.
-    over = showend.ended_within(org_id, RECENT_SHOWS, now)
+    over = showend.ended_within(org_id, RECENT_SHOWS, now, connection_id=connection_id)
     shows, ends = [ws for ws, _ in over], {ws.id: end for ws, end in over}
     late_ok = not on_air(live, now)
-    repair = connection.sync_state(org_id, "repair:capped-reads").last_ok_at
+    repair = connection.sync_state(org_id, "repair:capped-reads", connection_id).last_ok_at
     held = dict(
         db.session.execute(
             select(WhatnotOrder.whatnot_show_id, func.count())
@@ -1220,8 +1366,8 @@ def _unread_shows(org_id: int, live: list[WhatnotShow]) -> list[WhatnotShow]:
     return out
 
 
-def _due(org_id: int, resource: str, every: timedelta) -> bool:
-    last = connection.sync_state(org_id, resource).last_started_at
+def _due(org_id: int, resource: str, every: timedelta, connection_id: int | None = None) -> bool:
+    last = connection.sync_state(org_id, resource, connection_id).last_started_at
     return last is None or datetime.now(UTC) - last >= every
 
 
@@ -1233,7 +1379,18 @@ def _asked_lately(state: WhatnotSyncState | None, now: datetime) -> bool:
     return asked is not None and now - asked < PARCELS_RETRY
 
 
-def _parcels_owed(org_id: int, now: datetime) -> list[WhatnotShow]:
+def _later(a: WhatnotSyncState, b: WhatnotSyncState) -> bool:
+    """`a` holds the later read (then the later attempt) of the two."""
+    never = datetime.min.replace(tzinfo=UTC)
+    return (a.last_ok_at or never, a.last_started_at or never) > (
+        b.last_ok_at or never,
+        b.last_started_at or never,
+    )
+
+
+def _parcels_owed(
+    org_id: int, now: datetime, connection_id: int | None = None
+) -> list[WhatnotShow]:
     """Shows that ended lately with every order read since, whose parcels have not been
     read in full after the end: the Shipping page offers no label until they are
     (`shipping._complete`). Asked of what is stored, not of what this pass happened to
@@ -1241,21 +1398,24 @@ def _parcels_owed(org_id: int, now: datetime) -> list[WhatnotShow]:
     (the show list is read every 15 minutes), and then it is never "unread" again."""
     over = [
         (ws, end)
-        for ws, end in showend.ended_within(org_id, PARCELS_AFTER, now)
+        for ws, end in showend.ended_within(org_id, PARCELS_AFTER, now, connection_id=connection_id)
         if ws.orders_synced_at is not None and ws.orders_synced_at >= end
     ]
     shows, ends = [ws for ws, _ in over], {ws.id: end for ws, end in over}
     if not shows:
         return []
-    states = {
-        state.resource: state
-        for state in db.session.scalars(
-            select(WhatnotSyncState).where(
-                WhatnotSyncState.organization_id == org_id,
-                WhatnotSyncState.resource.in_([f"shipments:{ws.id}" for ws in shows]),
-            )
+    # The latest row of each show: an older release racing during a deploy can leave two,
+    # both real reads by the show's account (`shipping._shipments_read_at` reads the same).
+    states: dict[str, WhatnotSyncState] = {}
+    for state in db.session.scalars(
+        select(WhatnotSyncState).where(
+            WhatnotSyncState.organization_id == org_id,
+            WhatnotSyncState.resource.in_([f"shipments:{ws.id}" for ws in shows]),
         )
-    }
+    ):
+        held = states.get(state.resource)
+        if held is None or _later(state, held):
+            states[state.resource] = state
     owed = []
     for ws in shows:
         state = states.get(f"shipments:{ws.id}")
@@ -1275,9 +1435,11 @@ def sync_job(payload: dict) -> None:
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
     cid = client.connection_id  # an int: the row itself is expired by every commit
-    if _due(org_id, "shows", SHOWS_EVERY):
+    if _due(org_id, "shows", SHOWS_EVERY, cid):
         # A failed list is recorded and tried again in minutes (`_run`); the pass goes on with
         # the shows it already knows, so a list that keeps failing never starves the orders,
         # results and parcels behind it.
@@ -1290,13 +1452,19 @@ def sync_job(payload: dict) -> None:
         )
         db.session.commit()
     conn = connection.of_id(org_id, cid)
+    if conn is None:
+        return  # disconnected while this pass ran
     quiet = conn.last_event_at is None or datetime.now(UTC) - conn.last_event_at > LIVE_POLL_QUIET
     now = datetime.now(UTC)
     # Whatnot's live or paused shows that are on air: one it never ended is over after 12
     # hours, or sooner on a laptop's word (showend.py), and is then read like an ended one.
+    # This account's shows only: its token reads its own orders, and a read down to another
+    # account's show would mark that show read with none of its orders.
     active = db.session.scalars(
         select(WhatnotShow).where(
-            WhatnotShow.organization_id == org_id, WhatnotShow.status.in_(ACTIVE)
+            WhatnotShow.organization_id == org_id,
+            _of_account(WhatnotShow, cid),
+            WhatnotShow.status.in_(ACTIVE),
         )
     ).all()
     found = showend.endings(active, now)
@@ -1311,11 +1479,13 @@ def sync_job(payload: dict) -> None:
     proof = showend.awaiting_read(live, now)
     # An ended show whose orders were never read in full (its webhook never came), or not
     # again since a late order can have been placed (`LATE_READS`).
-    begin_repair(org_id)
-    unread = _unread_shows(org_id, live)
-    ends = {ws.id: end for ws, end in showend.ended_within(org_id, RECENT_SHOWS, now)}
+    begin_repair(org_id, cid)
+    unread = _unread_shows(org_id, live, cid)
+    ends = {
+        ws.id: end for ws, end in showend.ended_within(org_id, RECENT_SHOWS, now, connection_id=cid)
+    }
     changed: set[str | None] = set()
-    if not _due(org_id, "orders:stalled", STALLED_RETRY):
+    if not _due(org_id, "orders:stalled", STALLED_RETRY, cid):
         # The last catch-up walked its limit and got nowhere: only the shows of the last few
         # days (a short walk) are read until it is due again.
         unread = [ws for ws in unread if ends.get(ws.id, now) >= now - LATE_READS_WITHIN]
@@ -1344,8 +1514,8 @@ def sync_job(payload: dict) -> None:
             connection_id=cid,
         )
         if orders_failure is None:
-            if (connection.sync_state(org_id, "orders").counts or {}).get("stalled"):
-                connection.sync_state(org_id, "orders:stalled").last_started_at = now
+            if (connection.sync_state(org_id, "orders", cid).counts or {}).get("stalled"):
+                connection.sync_state(org_id, "orders:stalled", cid).last_started_at = now
             moved = _orders_by_show(org_id, still_only)
             for ws in to_read:
                 if ws.whatnot_id in before and before[ws.whatnot_id] == moved[ws.whatnot_id]:
@@ -1361,11 +1531,11 @@ def sync_job(payload: dict) -> None:
     # every live or paused show after the read: one this pass's read put back on air counts.
     aired = on_air(active, now)
     asked_at = datetime.now(UTC)
-    owed = [] if aired else _parcels_owed(org_id, asked_at)
+    owed = [] if aired else _parcels_owed(org_id, asked_at, cid)
     if aired:
         over = []  # an ended show read for the first time is owed its parcels after the show
     for ws in owed:
-        state = connection.sync_state(org_id, f"shipments:{ws.id}")
+        state = connection.sync_state(org_id, f"shipments:{ws.id}", cid)
         end = showend.end_of(ws, asked_at)
         if state.last_started_at is None or (end is not None and state.last_started_at < end):
             # Its orders are applied once more as those of a show that is over (what was
@@ -1379,9 +1549,9 @@ def sync_job(payload: dict) -> None:
     # they bring each change, so this safety net runs every few hours instead of hourly.
     hooked = conn.last_event_at is not None and now - conn.last_event_at <= OPEN_ORDERS_HOOKED
     if not aired and _due(
-        org_id, "open_orders", OPEN_ORDERS_HOOKED if hooked else OPEN_ORDERS_EVERY
+        org_id, "open_orders", OPEN_ORDERS_HOOKED if hooked else OPEN_ORDERS_EVERY, cid
     ):
-        before = _open_by_show(org_id)
+        before = _open_by_show(org_id, cid)
         # Orders re-read before a failure are kept (`refresh_open_orders`), so the shows whose
         # orders moved are found and applied even when the pass then failed; and the failure
         # does not stop the rest of this pass.
@@ -1393,7 +1563,7 @@ def sync_job(payload: dict) -> None:
             connection_id=cid,
         )
         db.session.commit()
-        after = _open_by_show(org_id)
+        after = _open_by_show(org_id, cid)
         # Any order that moved (settled, cancelled, or from one open state to the other).
         changed |= {show for show in before if before[show] != after.get(show)}
     _after_orders(org_id, changed, client)
@@ -1403,29 +1573,29 @@ def sync_job(payload: dict) -> None:
         # What the "show ended" webhook starts, for a shop whose webhooks are not set up
         # (or did not arrive): this show's parcels read in full after it ended, so its
         # Shipping page is ready without anyone pressing "Read again".
-        shipping.schedule(org_id, ws.whatnot_id)
+        shipping.schedule(org_id, ws.whatnot_id, cid)
         from .. import picks
 
         picks.schedule(ws)
     for whatnot_show_id in over:
         if whatnot_show_id not in {ws.whatnot_id for ws in owed}:
-            shipping.schedule(org_id, whatnot_show_id)
-    if shipping.due(org_id):
-        shipping.schedule(org_id)
-    for whatnot_show_id in results.results_due(org_id):
-        results.schedule_results(org_id, whatnot_show_id)
-    if results.ledger_due(org_id):
-        results.schedule_ledger(org_id)
+            shipping.schedule(org_id, whatnot_show_id, cid)
+    if shipping.due(org_id, cid):
+        shipping.schedule(org_id, None, cid)
+    for whatnot_show_id in results.results_due(org_id, cid):
+        results.schedule_results(org_id, whatnot_show_id, cid)
+    if results.ledger_due(org_id, cid):
+        results.schedule_ledger(org_id, cid)
     from . import catalog
 
-    if catalog.due(org_id):
-        catalog.schedule(org_id)
+    if catalog.due(org_id, cid):
+        catalog.schedule(org_id, cid)
     # The orders older than this timer reads, and a daily top-up of the last days (the
     # orders of a buy-now between shows): never while a show is on air; see backfill.py.
     from . import backfill
 
-    if backfill.due(org_id):
-        backfill.schedule(org_id)
+    if backfill.due(org_id, cid):
+        backfill.schedule(org_id, cid)
     if orders_failure is not None:
         db.session.commit()  # what the rest of the pass queued is kept; only the job retries
         raise orders_failure  # the job is retried (everything else was spaced or done)
@@ -1447,12 +1617,15 @@ def _orders_by_show(org_id: int, whatnot_show_ids: list[str]) -> dict:
     return out
 
 
-def _open_by_show(org_id: int) -> dict:
-    """Each Whatnot show's open orders with their status: comparing before and after an
-    order refresh tells which shows had an order move, not only how many are open."""
+def _open_by_show(org_id: int, connection_id: int | None = None) -> dict:
+    """Each Whatnot show's open orders (of this account) with their status: comparing before
+    and after an order refresh tells which shows had an order move, not only how many are
+    open."""
     rows = db.session.execute(
         select(WhatnotOrder.whatnot_show_id, WhatnotOrder.whatnot_id, WhatnotOrder.status).where(
-            WhatnotOrder.organization_id == org_id, WhatnotOrder.status.in_(OPEN_ORDER_STATUSES)
+            WhatnotOrder.organization_id == org_id,
+            _of_account(WhatnotOrder, connection_id),
+            WhatnotOrder.status.in_(OPEN_ORDER_STATUSES),
         )
     ).all()
     out: dict = {}
@@ -1465,13 +1638,13 @@ def schedule_all() -> int:
     """Queue the timer's pass for every connected account (the worker's sweep calls this),
     and give the rows an older release stored with no account to theirs
     (`connection.adopt_orphans`). Returns how many shops."""
-    accounts = db.session.execute(
+    connected = db.session.execute(
         select(WhatnotConnection.organization_id, WhatnotConnection.id)
         .where(WhatnotConnection.disconnected_at.is_(None))
         .order_by(WhatnotConnection.id)
     ).all()
     orgs: list[int] = []
-    for org_id, connection_id in accounts:
+    for org_id, connection_id in connected:
         if org_id not in orgs:
             orgs.append(org_id)
             try:
@@ -1482,8 +1655,7 @@ def schedule_all() -> int:
             "whatnot_sync",
             {"org_id": org_id, "connection_id": connection_id},
             org_id=org_id,
-            # Per shop while a shop has one account (an older worker queues the same key).
-            dedupe_key=f"whatnot_sync:{org_id}",
+            dedupe_key=f"whatnot_sync:{org_id}:{connection_id}",
         )
     db.session.commit()
     return len(orgs)

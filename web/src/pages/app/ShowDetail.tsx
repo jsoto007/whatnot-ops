@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from 'react'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
 import { DeleteLaptopData } from '../../components/DeleteLaptopData'
@@ -708,26 +708,47 @@ function EventsTab({ showId }: { showId: string }) {
 /** How long the search box waits for typing to pause before it asks the server. */
 export const CHAT_SEARCH_MS = 300
 
+/** Lines asked for at a time; the server gives at most 1000. */
+export const CHAT_PAGE = 500
+
+type MessagePage = { total: number; messages: ChatMessage[] }
+
 function MessagesTab({ showId }: { showId: string }) {
   const [q, setQ] = useState('')
   // One request per pause in typing, not per keystroke (each is a search of the whole show and
   // counts against the chat-search rate limit); the last results stay up meanwhile.
   const term = useDebounced(q, CHAT_SEARCH_MS)
-  const msgs = useQuery({
+  // Every line of the show, a page at a time: a long show has thousands, and the newest are at
+  // the end (a list cut at the first page hid them).
+  const pages = useInfiniteQuery({
     queryKey: ['messages', showId, term],
-    queryFn: () => apiGet<{ total: number; messages: ChatMessage[] }>(`/api/shows/${showId}/messages?limit=500&q=${encodeURIComponent(term)}`),
+    queryFn: ({ pageParam }) => apiGet<MessagePage>(`/api/shows/${showId}/messages?limit=${CHAT_PAGE}&offset=${pageParam}&q=${encodeURIComponent(term)}`),
+    initialPageParam: 0,
+    getNextPageParam: (last, all) => {
+      const loaded = all.reduce((n, p) => n + p.messages.length, 0)
+      return last.messages.length > 0 && loaded < last.total ? loaded : undefined
+    },
     // Keep the last results while a new search loads, but never another show's lines.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === showId ? keepPreviousData(prev) : undefined),
   })
+  const msgs = useMemo(() => {
+    const all = pages.data?.pages
+    if (!all?.length) return undefined
+    // A line that arrived while paging can shift a page by one: each line is shown once.
+    const seen = new Set<number>()
+    const messages = all.flatMap((p) => p.messages).filter((m) => !seen.has(m.id) && (seen.add(m.id), true))
+    return { total: all[all.length - 1]!.total, messages }
+  }, [pages.data])
+  const left = msgs ? Math.max(0, msgs.total - msgs.messages.length) : 0
   return (
     <>
       <div className="toolbar">
         <input type="search" placeholder="Buyer name or word" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search messages" />
-        <span className="muted">{msgs.data ? `${msgs.data.total} message${msgs.data.total === 1 ? '' : 's'}` : ''}</span>
+        <span className="muted">{msgs ? `${msgs.total} message${msgs.total === 1 ? '' : 's'}` : ''}</span>
       </div>
-      {msgs.data && (
+      {msgs && (
         <div className="chat">
-          {msgs.data.messages.map((m) => (
+          {msgs.messages.map((m) => (
             <div className="chat-line" key={m.id}>
               <span className="t">{fmtShopClock(m.capturedAt)}</span>
               <span className="u">{m.username || <span className="muted">platform</span>}</span>
@@ -735,6 +756,14 @@ function MessagesTab({ showId }: { showId: string }) {
             </div>
           ))}
         </div>
+      )}
+      {pages.hasNextPage && (
+        <p className="muted small" data-testid="messages-more">
+          Showing {msgs?.messages.length ?? 0} of {msgs?.total ?? 0}.{' '}
+          <button type="button" className="btn small" onClick={() => void pages.fetchNextPage()} disabled={pages.isFetchingNextPage} data-testid="messages-more-button">
+            {pages.isFetchingNextPage ? 'Loading…' : `Show the next ${Math.min(CHAT_PAGE, left)}`}
+          </button>
+        </p>
       )}
     </>
   )

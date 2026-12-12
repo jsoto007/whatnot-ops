@@ -106,8 +106,37 @@ def test_split_winner_lines_are_recognised_but_never_trusted():
         ("Red bundle #752", False),
         ("Quick Hit 3", False),
         ("", False),
+        # an offer at the start of the title, then the winner's choice
+        ("BOGO - Choose 1 & We Choose 1 For You", True),
+        ("BOGO - Choose 1 & We Choose 1 For You #12", True),
+        ("Buy one get one free: pick your item #4", True),
+        ("2 for 1 | Your choice #4", True),
+        ("BOGO Red bundle #4", False),  # an offer, but a named product
+        ("bogo", False),
+        ("2 for 1.50 pick any", False),  # a price, not an offer
     ],
 )
 def test_pick_your_own_titles(title, choice):
     """Only titles that say the winner chooses skip the paid AI product check (#17)."""
     assert rules.is_choice_title(title) is choice
+
+
+@pytest.mark.parametrize(
+    "title,count",
+    [
+        ("BOGO - Choose 1 & We Choose 1 For You", 2),
+        ("bogo red bundle #4", 2),
+        ("B1G1 pick any #3", 2),
+        ("Buy 1 Get 1 Free - your choice", 2),
+        ("3 for 1 mystery #9", 3),
+        ("two for one pick any", 2),
+        ("2 for 1.50 pick any", None),  # a price
+        ("2 for $5", None),
+        ("CHOOSE ANY PRODUCT YOU WANT #73", None),
+        ("Red bundle #752 bogo", None),  # only an offer the title opens with
+        ("bogota coffee #2", None),
+        ("", None),
+    ],
+)
+def test_an_offer_a_listing_title_opens_with(title, count):
+    assert rules.title_offer(title) == count

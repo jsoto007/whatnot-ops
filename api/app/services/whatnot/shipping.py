@@ -182,7 +182,7 @@ def _mirror_items(org_id: int, client: WhatnotClient, items: list[dict]):
                 stored.add(row[0].whatnot_show_id)
     # An order first stored by a parcel read (a paid retry placed after the show's last order
     # read) is applied like any other: queued here, since nothing else will notice it.
-    sync.queue_apply(org_id, stored)
+    sync.queue_apply(org_id, stored, client.connection_id)
     return out
 
 
@@ -205,6 +205,22 @@ def _adopt_scraped_row(org_id: int, order_ids: list[str]) -> WhatnotShipment | N
     )
 
 
+def _held_elsewhere(org_id: int, whatnot_id: str, connection_id: int | None) -> bool:
+    """The parcel is stored for another account than the one reading it: left as that
+    account read it (Whatnot's ids are platform-wide, so this should never happen)."""
+    if connection_id is None:
+        return False
+    held = db.session.scalar(
+        select(WhatnotShipment.connection_id).where(
+            WhatnotShipment.organization_id == org_id, WhatnotShipment.whatnot_id == whatnot_id
+        )
+    )
+    if held is None or held == connection_id:
+        return False
+    sync._collision("shipment", whatnot_id, held, connection_id)
+    return True
+
+
 def store_shipment(
     org_id: int, client: WhatnotClient, data: dict, *, items: list[dict] | None = None
 ) -> WhatnotShipment | None:
@@ -216,12 +232,20 @@ def store_shipment(
     # Its order items first, before the shipment row is locked: an order not seen yet is a
     # call to Whatnot, and nobody else should wait on the row meanwhile. Storing an order is
     # right whatever this answer turns out to be (older or not).
+    if _held_elsewhere(org_id, whatnot_id, client.connection_id):
+        return None
     held = _mirror_items(org_id, client, items) if items is not None else []
     row = db.session.scalar(
         select(WhatnotShipment)
         .where(WhatnotShipment.organization_id == org_id, WhatnotShipment.whatnot_id == whatnot_id)
         .with_for_update()
     )
+    if (
+        row is not None
+        and client.connection_id is not None
+        and row.connection_id not in (None, client.connection_id)
+    ):
+        return None  # taken by another account's read meanwhile (`_held_elsewhere`)
     updated = when(data.get("updated_at"))
     if row is not None and None not in (updated, row.whatnot_updated_at):
         if updated < row.whatnot_updated_at:
@@ -702,13 +726,14 @@ def _state(
 
 
 def _shipments_read_at(org_id: int, ws: WhatnotShow) -> datetime | None:
-    state = db.session.scalar(
-        select(WhatnotSyncState).where(
+    """When the show's parcels were last read in full. The latest of its rows: an older
+    release racing during a deploy can leave two, both real reads of the show's account."""
+    return db.session.scalar(
+        select(func.max(WhatnotSyncState.last_ok_at)).where(
             WhatnotSyncState.organization_id == org_id,
             WhatnotSyncState.resource == f"shipments:{ws.id}",
         )
     )
-    return state.last_ok_at if state is not None else None
 
 
 def _complete(org_id: int, ws: WhatnotShow) -> bool:
@@ -1139,6 +1164,10 @@ def request_labels(show: Show, *, user, buyers: list[str] | None = None) -> dict
             "user_id": user.id,
             # The job runs later than the press: it looks at the show again (labels_job).
             "show_id": show.id,
+            # The show's own Whatnot account: only its token can make its labels.
+            "connection_id": db.session.scalar(
+                select(WhatnotShow.connection_id).where(WhatnotShow.id == show.whatnot_show_id)
+            ),
         },
         org_id=show.organization_id,
     )
@@ -1169,11 +1198,18 @@ def labels_job(payload: dict) -> None:
     before its request goes out, so running this job again, or two of them at once, sends
     nothing a second time. A refusal is recorded on the shipment and the rest go on."""
     org_id = payload["org_id"]
+    ids = payload.get("shipment_ids", [])
+    if payload.get("connection_id") is None and ids:
+        # Queued before jobs named an account: the parcels' own.
+        first_row = db.session.get(WhatnotShipment, ids[0])
+        payload = {**payload, "connection_id": first_row.connection_id if first_row else None}
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
-    ids = payload.get("shipment_ids", [])
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
+    cid = client.connection_id
     show_id = payload.get("show_id")
     allowed = _still_askable(org_id, show_id, ids)
     sent = False
@@ -1190,18 +1226,23 @@ def labels_job(payload: dict) -> None:
             # one-package read would be a second copy of `_state`/`_askable` that could drift;
             # a label cannot be undone, so the single rule wins over the saved reads.
             continue
+        whatnot_id, account = db.session.execute(
+            select(WhatnotShipment.whatnot_id, WhatnotShipment.connection_id).where(
+                WhatnotShipment.id == row_id
+            )
+        ).one()
+        if account is not None and account != cid:
+            continue  # another account's parcel: never asked for with this token
         if not _claim(org_id, row_id, payload.get("user_id")):
             continue  # asked for already, labelled meanwhile, or not ours
-        whatnot_id = db.session.scalar(
-            select(WhatnotShipment.whatnot_id).where(WhatnotShipment.id == row_id)
-        )
         problem = None
         sent = True
         try:
             client.request("POST", f"/shipments/{whatnot_id}/generate_label")
         except WhatnotError as e:
             if isinstance(e, Unauthorized):
-                connection.note_failure(org_id, e, "shipments")  # the token itself stopped working
+                # The token itself stopped working.
+                connection.note_failure(org_id, e, "shipments", cid)
             # A 429 was never processed (the client retried it first): definitely not made.
             problem = "not_now" if isinstance(e, Busy) else _label_code(e)
         if problem is not None:
@@ -1412,6 +1453,7 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
     writer = PdfWriter()
     printed: list[int] = []
     failed, size, problem = 0, 0, None
+    refused_by: int | None = None  # the account whose token was refused
     started = time.monotonic()
     for p in waiting:
         # A label that fails does not use up a place: the ones behind it are still reached.
@@ -1429,6 +1471,7 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
             failed += 1
             problem = problem or e
             if isinstance(e, Unauthorized):
+                refused_by = row.connection_id
                 break  # the token stopped working: every other label would fail the same way
             continue
         for page in pages:
@@ -1437,7 +1480,7 @@ def print_labels(show: Show, *, slip: bool = True) -> dict:
         printed.append(row.id)
     if not printed:
         if isinstance(problem, Unauthorized):
-            connection.note_failure(show.organization_id, problem, "shipments")
+            connection.note_failure(show.organization_id, problem, "shipments", refused_by)
         raise ShippingError(
             str(problem)
             if isinstance(problem, ShippingError)
@@ -1621,13 +1664,25 @@ def mark_shipped(show: Show, *, actor_label: str = "Whatnot") -> int:
     return n
 
 
-def _after_shipments(org_id: int, show_ids: set[int | None]) -> None:
-    conn = connection.active(org_id)
+def _after_shipments(
+    org_id: int, show_ids: set[int | None], connection_id: int | None = None
+) -> None:
+    """In "auto" mode (the reading account's), orders the carrier now has are shipped. Not
+    for a show that was over before "auto" was chosen (`sync.history`), as for its orders: a
+    new account's first read brings weeks of old parcels."""
+    conn = connection.of_id(org_id, connection_id)
     if conn is None or conn.orders_mode != "auto":
         return
+    from . import sync
+
     for show_id in show_ids:
         show = db.session.get(Show, show_id) if show_id else None
-        if show is not None and mark_shipped(show):
+        if show is None:
+            continue
+        ws = show.whatnot_show
+        if ws is not None and sync.history(conn, ws):
+            continue
+        if mark_shipped(show):
             from .. import audit
 
             audit.record(
@@ -1661,7 +1716,7 @@ def _on_shipment(event: WhatnotEvent) -> None:
         if whatnot_id:
             row = sync_shipment(org_id, client, whatnot_id)
             shows.add(row.show_id if row is not None else None)
-    _after_shipments(org_id, shows)
+    _after_shipments(org_id, shows, client.connection_id)
 
 
 def read_show(org_id: int, client: WhatnotClient, ws: WhatnotShow) -> dict:
@@ -1678,25 +1733,33 @@ def read_show(org_id: int, client: WhatnotClient, ws: WhatnotShow) -> dict:
 @jobs.handler("whatnot_sync_shipments")
 def sync_shipments_job(payload: dict) -> None:
     org_id = payload["org_id"]
+    whatnot_show_id = payload.get("whatnot_show_id")
+    if payload.get("connection_id") is None and whatnot_show_id:
+        # Queued before jobs named an account: the show's own.
+        held = sync._show_row(org_id, whatnot_show_id)
+        payload = {**payload, "connection_id": held.connection_id if held else None}
     conn = connection.for_payload(payload)
     if conn is None:
         return
-    client = client_for(conn)
-    whatnot_show_id = payload.get("whatnot_show_id")
+    client = connection.client_or_flag(conn)
+    if client is None:
+        return
+    cid = client.connection_id
 
     def read():
         ws = sync._show_row(org_id, whatnot_show_id)
-        if ws is not None:
+        if ws is not None and ws.connection_id in (cid, None):
             return read_show(org_id, client, ws)
         return sync_recent_shipments(org_id, client, datetime.now(UTC) - RECENT)
 
-    sync._run(org_id, "shipments", read, connection_id=client.connection_id)
+    sync._run(org_id, "shipments", read, connection_id=cid)
     db.session.commit()
     shows = set(
         db.session.scalars(
             select(WhatnotShipment.show_id)
             .where(
                 WhatnotShipment.organization_id == org_id,
+                sync._of_account(WhatnotShipment, cid),
                 WhatnotShipment.whatnot_id.is_not(None),
                 WhatnotShipment.updated_at >= datetime.now(UTC) - timedelta(minutes=10),
             )
@@ -1728,6 +1791,7 @@ def sync_shipments_job(payload: dict) -> None:
             )
             .where(
                 WhatnotShipment.organization_id == org_id,
+                sync._of_account(WhatnotShipment, cid),
                 WhatnotShipment.whatnot_id.is_not(None),
                 WhatnotShipment.api_status.in_(WITH_CARRIER),
                 WhatnotShipment.captured_at >= datetime.now(UTC) - RECENT,
@@ -1736,34 +1800,47 @@ def sync_shipments_job(payload: dict) -> None:
             .distinct()
         )
     )
-    _after_shipments(org_id, shows)
+    _after_shipments(org_id, shows, cid)
 
 
-def schedule(org_id: int, whatnot_show_id: str | None = None, *, delay_s: int = 0):
+def schedule(
+    org_id: int,
+    whatnot_show_id: str | None = None,
+    connection_id: int | None = None,
+    *,
+    delay_s: int = 0,
+):
+    """Queue a read of one show's parcels, or (no show) of an account's recent ones. The
+    account reading them is the show's own (`connection_id`, else the stored show's)."""
     return jobs.enqueue(
         "whatnot_sync_shipments",
-        {"org_id": org_id, "whatnot_show_id": whatnot_show_id},
+        {"org_id": org_id, "whatnot_show_id": whatnot_show_id, "connection_id": connection_id},
         org_id=org_id,
-        dedupe_key=f"whatnot_sync_shipments:{org_id}:{whatnot_show_id or 'recent'}",
+        dedupe_key=(
+            f"whatnot_sync_shipments:{org_id}:{whatnot_show_id}"
+            if whatnot_show_id
+            else f"whatnot_sync_shipments:{org_id}:recent:{connection_id}"
+        ),
         delay_s=delay_s,
     )
 
 
-def due(org_id: int) -> bool:
-    """The timer: is it time to look at recent shipments again? Only while some are still
-    on their way (or a show ended recently and its labels are not made)."""
-    if not sync._due(org_id, "shipments", SHIPMENTS_EVERY):
+def due(org_id: int, connection_id: int | None = None) -> bool:
+    """The timer: is it time to look at this account's recent shipments again? Only while
+    some are still on their way (or a show ended recently and its labels are not made)."""
+    if not sync._due(org_id, "shipments", SHIPMENTS_EVERY, connection_id):
         return False
     since = datetime.now(UTC) - RECENT
     moving = db.session.scalar(
         select(WhatnotShipment.id)
         .where(
             WhatnotShipment.organization_id == org_id,
+            sync._of_account(WhatnotShipment, connection_id),
             WhatnotShipment.whatnot_id.is_not(None),
             WhatnotShipment.api_status.in_((OPEN, LABELLED, "dropped_off", "in_transit")),
             WhatnotShipment.captured_at >= since,
         )
         .limit(1)
     )
-    recent_show = bool(showend.ended_within(org_id, timedelta(days=3)))
+    recent_show = bool(showend.ended_within(org_id, timedelta(days=3), connection_id=connection_id))
     return moving is not None or recent_show
