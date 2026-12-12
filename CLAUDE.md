@@ -472,7 +472,11 @@ commands.
   (a wrong token would read the other seller's orders as this one's, and the collision
   guards would keep them so). An account with no token on the server is flagged
   `token_missing` (`connection.client_or_flag`: its jobs return quietly, the others go on;
-  it counts as blind in `orders.BLIND`). Webhook secrets follow the same pattern
+  it counts as blind in `orders.BLIND`). **One refused call is not a rejected token**: before
+  `connection.note_failure` flags `token_rejected` (the banner's "make a new access token",
+  and orders stop deciding), it asks Whatnot who the account's token is
+  (`_token_still_works`); when that answers with the account's own seller, only the read's
+  own row notes the failure (`tests/test_token_blip.py`). Webhook secrets follow the same pattern
   (`WHATNOT_WEBHOOK_SECRET`, `WHATNOT_WEBHOOK_SECRET_<NAME>`): a delivery signed with any
   of them is accepted and belongs to the seller its body names.
   The token and the webhook signing secret come from env and are never stored; there is no sandbox, so no test may

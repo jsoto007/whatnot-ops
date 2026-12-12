@@ -296,6 +296,19 @@ def note_failure(
     none named: the shop's first) is flagged: another account's token is another token."""
     if not isinstance(e, Unauthorized | Forbidden):
         return
+    if isinstance(e, Unauthorized) and _token_still_works(org_id, connection_id):
+        # One refused call is not a rejected token: Whatnot answered "who am I" for the same
+        # token just now. Flagging it would put "make a new access token" on every page in
+        # the middle of a show and stop orders deciding (`orders.BLIND`) for a blip. The
+        # failed read is still noted on its own row, and the next pass reads again.
+        log.warning(
+            "whatnot: one call was refused but the token still works (account %s)", connection_id
+        )
+        if resource:
+            with db.engine.begin() as c:
+                cid = connection_id if connection_id is not None else _first_id_sql(c, org_id)
+                _note_sync_error(c, org_id, resource, cid, f"{type(e).__name__} {e.problem}")
+        return
     with db.engine.begin() as c:
         cid = connection_id
         if cid is None:
@@ -314,6 +327,28 @@ def note_failure(
         )
         if resource:
             _note_sync_error(c, org_id, resource, cid, f"{type(e).__name__} {e.problem}")
+
+
+def _first_id_sql(c, org_id: int):
+    return c.scalar(
+        select(WhatnotConnection.id)
+        .where(WhatnotConnection.organization_id == org_id)
+        .order_by(WhatnotConnection.id)
+        .limit(1)
+    )
+
+
+def _token_still_works(org_id: int, connection_id: int | None) -> bool:
+    """Ask Whatnot once, with the account's own token, who it belongs to. True only when it
+    answers with this account's seller: anything else (refused, unreachable, another seller,
+    no token) is left to be flagged as before."""
+    try:
+        conn = of_id(org_id, connection_id)
+        if conn is None:
+            return False
+        return _who(org_id, conn)["seller_id"] == conn.seller_id
+    except Exception:  # noqa: BLE001 - any doubt keeps the old answer: flag it
+        return False
 
 
 def _note_sync_error(c, org_id: int, resource: str, cid: int | None, why: str) -> None:

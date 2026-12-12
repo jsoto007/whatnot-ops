@@ -138,10 +138,12 @@ def test_a_rejected_token_flags_only_its_own_account(app, two_sellers):
         assert state.last_ok_at is not None and state.last_error is None
 
 
-def test_a_refused_read_flags_only_the_account_that_read(app, two_sellers):
-    """A 401 in the middle of the first account's pass flags that account only."""
+def test_a_refused_read_flags_only_the_account_that_read(app, two_sellers, monkeypatch):
+    """A 401 in the middle of the first account's pass, from a token Whatnot then refuses for
+    good (asked "who am I" again, it refuses that too), flags that account only."""
     two = two_sellers
     _ended_show(two["a"])
+    monkeypatch.setattr(connection, "_token_still_works", lambda org_id, cid: False)
     with app.app_context():
         client_for(_conn(two["conn_a"]))  # who each token is: known before the failure
         two["a"].fail_next(401, "unauthenticated")
