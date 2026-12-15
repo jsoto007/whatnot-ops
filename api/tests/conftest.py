@@ -234,7 +234,9 @@ def sign_in(app, client):
     """sign_in(org_id, role="owner") -> CSRF header for a person signed in to that shop."""
     from app.models import Role, User
 
-    def go(org_id: int, role: str = "owner", email: str = "o@x.test") -> dict:
+    def go(org_id: int, role: str = "owner", email: str = "o@x.test", money: bool = False) -> dict:
+        """`money`: the owner gave this person every kind of money and the reports (only
+        owners hold them by default, services/permissions.py)."""
         h = {"X-CSRF-Token": client.get("/api/auth/csrf").get_json()["token"]}
         client.post(
             "/api/auth/signup",
@@ -251,6 +253,10 @@ def sign_in(app, client):
             u = db.session.scalar(select(User).where(User.email == email))
             u.organization_id = org_id
             u.role = Role(role)
+            if money:
+                from app.services.permissions import MONEY
+
+                u.permission_overrides = dict.fromkeys([*MONEY, "reports.view"], True)
             db.session.commit()
         return h
 

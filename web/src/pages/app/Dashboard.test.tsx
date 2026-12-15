@@ -107,7 +107,7 @@ function page(permissions: string[], answer: (days: number) => unknown, status =
 afterEach(() => vi.unstubAllGlobals())
 
 test("connected to Whatnot, the money, the shows' sales and the top buyers are Whatnot's", async () => {
-  const fetch = page(['shows.view', 'reports.view'], whatnot)
+  const fetch = page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], whatnot)
   const card = await screen.findByTestId('whatnot-money')
   expect(card.textContent).toContain('Sales on Whatnot · last 30 days')
   expect(card.textContent).toContain('$50.45')
@@ -173,14 +173,14 @@ test("connected to Whatnot, the money, the shows' sales and the top buyers are W
 })
 
 test('the card says which days every order is read for, and nothing worrying once it is', async () => {
-  page(['shows.view', 'reports.view'], whatnot)
+  page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], whatnot)
   const card = await screen.findByTestId('whatnot-money')
   expect(card.textContent).toContain('Orders read from Whatnot 5 min ago · all orders read from Aug 21 to Nov 18')
   expect(screen.queryByTestId('orders-catching-up')).toBeNull()
 })
 
 test('while the older orders are still being read the card says the earlier days may be short', async () => {
-  page(['shows.view', 'reports.view'], (days) => ({ ...(whatnot(days) as object), ordersCompleteSince: null }))
+  page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], (days) => ({ ...(whatnot(days) as object), ordersCompleteSince: null }))
   const card = await screen.findByTestId('whatnot-money')
   expect(screen.getByTestId('orders-catching-up').textContent).toBe('Still reading Whatnot’s older orders, so the earlier days of these 30 may be short.')
   expect(card.textContent).not.toContain('all orders read from')
@@ -188,7 +188,7 @@ test('while the older orders are still being read the card says the earlier days
 })
 
 test('a server that does not say how far back orders are read adds no note', async () => {
-  page(['shows.view', 'reports.view'], (days) => {
+  page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], (days) => {
     const older: Record<string, unknown> = { ...(whatnot(days) as object) }
     delete older.ordersCompleteSince
     return older
@@ -199,7 +199,7 @@ test('a server that does not say how far back orders are read adds no note', asy
 })
 
 test('a shop not connected to Whatnot keeps the app’s own numbers', async () => {
-  page(['shows.view', 'reports.view'], () => ({ connected: false }))
+  page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], () => ({ connected: false }))
   expect((await screen.findByTestId('tile-paid')).textContent).toContain('Paid revenue · all shows')
   expect(screen.getByTestId('tile-paid').textContent).toContain('$333.00')
   expect(screen.getByTestId('top-buyers').textContent).toContain('chat_name')
@@ -207,14 +207,14 @@ test('a shop not connected to Whatnot keeps the app’s own numbers', async () =
 })
 
 test('the packing role never asks for Whatnot’s money', async () => {
-  const fetch = page(['shows.view'], whatnot)
+  const fetch = page(['dashboard.view', 'shows.view', 'money.prices', 'money.totals'], whatnot)
   await screen.findByTestId('tile-paid')
   expect(fetch.mock.calls.some(([url]) => String(url).startsWith('/api/dashboard/whatnot'))).toBe(false)
   expect(screen.queryByTestId('whatnot-money')).toBeNull()
 })
 
 test('when Whatnot’s numbers cannot be read the page says so over the app’s own', async () => {
-  page(['shows.view', 'reports.view'], () => ({ error: 'Try again in a minute.' }), 429)
+  page(['dashboard.view', 'shows.view', 'reports.view', 'money.prices', 'money.totals', 'money.payouts'], () => ({ error: 'Try again in a minute.' }), 429)
   expect(await screen.findByText(/Could not load Whatnot’s numbers/)).toBeInTheDocument()
   expect(screen.getByTestId('tile-paid').textContent).toContain('Paid revenue · all shows')
 })
@@ -222,7 +222,11 @@ test('when Whatnot’s numbers cannot be read the page says so over the app’s 
 test("a show's paid wins still waiting for the winner's pick are shown apart from Paid revenue", async () => {
   const { Kpis } = await import('./Dashboard')
   const t = { ...tiles(9, '2026-11-15', 0), toPick: 3, revenueToPickCents: 3300 }
-  render(<Kpis t={t} />)
+  render(
+    <AuthContext.Provider value={auth(['money.totals'])}>
+      <Kpis t={t} />
+    </AuthContext.Provider>,
+  )
   const paid = screen.getByTestId('tile-paid')
   // "Paid revenue" is what is paid here, the same figure as the sheet and the Buyers page.
   expect(paid).toHaveTextContent('Paid revenue$0.00')
@@ -244,7 +248,7 @@ test('a live show with no laptop recording it is said on the dashboard, with a w
   vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.startsWith('/api/dashboard/whatnot') ? json({ connected: false }) : json(withGaps))))
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <AuthContext.Provider value={auth(['shows.view'])}>
+      <AuthContext.Provider value={auth(['dashboard.view', 'shows.view', 'money.prices', 'money.totals'])}>
         <MemoryRouter>
           <Dashboard />
         </MemoryRouter>
@@ -256,4 +260,16 @@ test('a live show with no laptop recording it is said on the dashboard, with a w
   expect(card.textContent).toContain('started recording 12 minutes after the show went live')
   expect(within(card).getAllByRole('link', { name: 'Open the show' })[0]).toHaveAttribute('href', '/app/shows/7')
   expect(card.textContent).not.toMatch(/no_recording|late_recording/)
+})
+
+test('without sales totals the show tiles have no money at all', async () => {
+  const { Kpis } = await import('./Dashboard')
+  const t = { ...tiles(9, '2026-11-15', 0), buyers: 2 }
+  render(
+    <AuthContext.Provider value={auth(['shows.view'])}>
+      <Kpis t={t} />
+    </AuthContext.Provider>,
+  )
+  expect(screen.queryByTestId('tile-paid')).toBeNull()
+  expect(screen.getByTestId('tile-buyers')).not.toHaveTextContent('$')
 })

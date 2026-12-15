@@ -120,6 +120,36 @@ def _security_headers(app: Flask) -> None:
         return jsonify({"error": "something went wrong on our side"}), 500
 
 
+def _money_filter(app: Flask) -> None:
+    """Every JSON answer to a signed-in person loses the money they may not see
+    (services/money_view.py). Here, once, rather than in each route: a route or page that
+    forgets cannot leak it."""
+    from . import auth
+    from .services import money_view
+    from .services.permissions import permissions_for
+
+    @app.after_request
+    def hide_money(resp):
+        if (
+            not request.path.startswith("/api/")
+            or not resp.is_json
+            or resp.direct_passthrough
+            or resp.status_code == 204
+        ):
+            return resp
+        user = auth.current_user()
+        if user is None:
+            return resp
+        missing = money_view.lacking(permissions_for(user))
+        if not missing:
+            return resp
+        data = resp.get_json(silent=True)
+        if data is None:
+            return resp
+        resp.set_data(app.json.dumps(money_view.strip(data, missing)))
+        return resp
+
+
 def _log_first_client_address(app: Flask) -> None:
     """One WARNING line per process (the web process configures no logging, so INFO never
     shows), on the first request that is not Render's health check: the address the rate
@@ -160,6 +190,7 @@ def create_app(config: Config | None = None) -> Flask:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=config.PROXY_HOPS, x_proto=1)
         _log_first_client_address(app)
     _security_headers(app)
+    _money_filter(app)
 
     db.init_app(app)
     migrate.init_app(app, db, directory=os.path.join(os.path.dirname(__file__), "..", "migrations"))

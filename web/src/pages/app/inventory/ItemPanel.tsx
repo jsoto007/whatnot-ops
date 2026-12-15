@@ -1,3 +1,4 @@
+import { useAuth } from '../../../auth/useAuth'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Icon } from '../../../components/Icon'
@@ -33,6 +34,8 @@ function Stepper({ id, value, onChange, label, min = 0, size = 'm' }: { id: stri
 
 /** One item: where it stands, add / remove with a reason, its alert line, its history. */
 export function ItemPanel({ sku, write, onClose, onChanged, onReceive }: { sku: StockLevel; write: boolean; onClose: () => void; onChanged: (msg: string) => Promise<unknown>; onReceive: (qty: number) => void }) {
+  // Renaming is changing the product (products.manage); counts, alerts and weight are stock.
+  const manage = useAuth().can('products.manage')
   const [dir, setDir] = useState<Dir>('add')
   const [qty, setQty] = useState('1')
   const [reason, setReason] = useState('')
@@ -254,7 +257,7 @@ export function ItemPanel({ sku, write, onClose, onChanged, onReceive }: { sku: 
         </section>
       )}
 
-      {write && (
+      {write && manage && (
         <section className="item-section" aria-labelledby={`name-${sku.id}`}>
           <h4 id={`name-${sku.id}`}>Name</h4>
           <form

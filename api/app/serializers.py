@@ -2,7 +2,7 @@ from .models import AuditLog, Device, Invite, Organization, Show, User
 from .services import activity, licence, rules, sale_mode
 from .services.admin import is_protected
 from .services.orders import LEFT_UNNAMED_REASON
-from .services.permissions import allowed, permissions_for
+from .services.permissions import allowed, clean_overrides, permissions_for
 
 
 def organization(o: Organization) -> dict:
@@ -33,6 +33,9 @@ def user(u: User) -> dict:
         "isAdmin": is_protected(u.email),
         "createdAt": u.created_at.isoformat(),
         "lastLoginAt": u.last_login_at.isoformat() if u.last_login_at else None,
+        # What they may do (role plus what the owner set for them), and what was set apart.
+        "permissions": permissions_for(u),
+        "customPermissions": clean_overrides(u.permission_overrides),
     }
 
 
@@ -40,7 +43,7 @@ def me(u: User) -> dict:
     return {
         "user": user(u),
         "organization": organization(u.organization),
-        "permissions": permissions_for(u.role),
+        "permissions": permissions_for(u),
         "licence": licence.status(u),
     }
 
@@ -73,7 +76,7 @@ def device(d: Device) -> dict:
         # A key made before 0018 by someone already disabled or demoted was not revoked
         # by it: say so, so the page does not read as if that key were covered.
         "makerLostAccess": d.created_by is not None
-        and (d.created_by.disabled or not allowed(d.created_by.role, "devices.manage")),
+        and (d.created_by.disabled or not allowed(d.created_by, "devices.manage")),
     }
 
 

@@ -20,6 +20,8 @@ export function Reports() {
   const [to, setTo] = useState('')
   const inRange = (shows.data?.shows ?? []).filter((s) => (!from || s.date >= from) && (!to || s.date <= to)).length
   const tooMany = inRange > MAX_OVERVIEW_SHOWS
+  // The server refuses a workbook without both (routes/reports.py): it cannot hide columns in one.
+  const mayDownload = can('money.prices') && can('money.totals')
   return (
     <section>
       <h2>Reports</h2>
@@ -27,6 +29,13 @@ export function Reports() {
         Excel workbooks with these sheets: sales by show, customers, products sold, inventory remaining, cancellations and failed
         payments, revenue, fulfilment list, stock movements.
       </p>
+      {!mayDownload && (
+        <p className="card muted" data-testid="reports-need-money">
+          The workbooks are full of prices and sales totals. Ask the shop’s owner to let you see both to download them.
+        </p>
+      )}
+      {mayDownload && (
+      <>
       <div className="card">
         <h3>One show</h3>
         <div className="inline-form">
@@ -72,7 +81,9 @@ export function Reports() {
             : `${plural(inRange, 'show', 'shows')} in these dates. One report holds up to ${MAX_OVERVIEW_SHOWS} shows.`}
         </p>
       </div>
-      <WhatnotLedger canRead={can('whatnot.view')} />
+      </>
+      )}
+      {can('money.payouts') && <WhatnotLedger canRead={can('whatnot.view')} />}
     </section>
   )
 }

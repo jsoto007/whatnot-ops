@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useAuth } from '../../../auth/useAuth'
 import { Sheet } from '../../../components/Sheet'
 import { Icon } from '../../../components/Icon'
 import { ApiError, api, type ReceiveResult, type StockLevel } from '../../../lib/api'
@@ -18,6 +19,8 @@ const toCents = (s: string) => (s.trim() === '' ? null : /^\s*\d+(\.\d{1,2})?\s*
 
 /** Receive a delivery: several known items and brand-new ones in one go. */
 export function Receive({ skus, preset, onClose, onDone }: { skus: StockLevel[]; preset?: { skuId: number; qty: number }[]; onClose: () => void; onDone: (r: ReceiveResult) => void }) {
+  // A new item is a new product: only for who may add products (the server checks too).
+  const mayAddProducts = useAuth().can('products.manage')
   const [lines, setLines] = useState<Line[]>(() => (preset?.length ? preset.map((p) => ({ key: nextKey++, mode: 'existing' as const, skuId: String(p.skuId), qty: String(p.qty) })) : [blank()]))
   const [note, setNote] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -144,9 +147,11 @@ export function Receive({ skus, preset, onClose, onDone }: { skus: StockLevel[];
           <button type="button" className="btn small" onClick={() => setLines((ls) => [...ls, blank()])}>
             <Icon name="plus" size={14} /> Another item
           </button>
-          <button type="button" className="btn small" onClick={() => setLines((ls) => [...ls, fresh()])}>
-            <Icon name="plus" size={14} /> New item
-          </button>
+          {mayAddProducts && (
+            <button type="button" className="btn small" onClick={() => setLines((ls) => [...ls, fresh()])}>
+              <Icon name="plus" size={14} /> New item
+            </button>
+          )}
         </div>
         <label className="field">
           <span>Note (supplier, invoice, box)</span>

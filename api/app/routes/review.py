@@ -214,7 +214,7 @@ def resolve(item_id: int):
         and bool(body.get("linkListing"))
         and item.sale is not None
         and not rules.is_choice_title(item.sale.item_text or "")
-        and allowed(g.u.role, "inventory.write")
+        and allowed(g.u, "inventory.write")
         and sale_mode.of_show_id(item.sale.show_id) == sale_mode.LISTING
     )
     if (widen or link_listing) and item.show_id is not None:

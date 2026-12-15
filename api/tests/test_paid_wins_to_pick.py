@@ -112,9 +112,9 @@ def test_the_pick_list_lists_wins_to_pick_and_keeps_named_paid_items(app, client
     body = client.get(f"/api/orders/shows/{shop['show']}/pick-list", headers=h).get_json()
     # The buyer's named, paid item is pulled even though their other win still waits.
     assert [(i["code"], i["quantity"], i["orders"]) for i in body["items"]] == [("RED", 1, 1)]
-    assert [(w["buyer"], w["lot"], w["priceCents"]) for w in body["toPick"]] == [
-        ("made_up_cy", "Listing 14", 1100)
-    ]
+    assert [(w["buyer"], w["lot"]) for w in body["toPick"]] == [("made_up_cy", "Listing 14")]
+    # A packer sees no price unless the owner gives it (Soto, 2026-12-15).
+    assert "priceCents" not in body["toPick"][0]
 
 
 def test_picking_such_an_order_is_refused_saying_the_product_is_to_pick(app, client, shop, sign_in):

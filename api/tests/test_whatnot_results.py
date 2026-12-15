@@ -427,7 +427,7 @@ def test_the_ledger_pages_and_who_may_see_them(app, client, shop, sign_in):
         "t-1", "1001", show, "21.97", "25.00", "2.00", "1.03", transaction_completed_at_utc=hour_ago
     )
     report(app, shop, [line_])
-    h = sign_in(shop["org"], role="viewer")
+    h = sign_in(shop["org"], role="viewer", money=True)
     got = client.get("/api/whatnot/ledger").get_json()
     assert got["connected"] is True and got["lines"] == 1 and got["building"] is False
     assert got["shows"] == [

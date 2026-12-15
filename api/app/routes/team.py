@@ -7,7 +7,7 @@ from ..db import db
 from ..models import Invite, Role, User
 from ..services import accounts, offers, ratelimit, sale_mode, shelf_layouts, text
 from ..services.accounts import AccountError
-from ..services.permissions import invitable_roles
+from ..services.permissions import invitable_roles, sections_for_page
 
 bp = Blueprint("team", __name__)
 # Invites one person may send per hour. Each call mails a link (Mailgun cost, and the
@@ -42,9 +42,11 @@ def list_team():
         {
             "users": [serializers.user(u) for u in users],
             "invites": [serializers.invite(i) for i in invites if i.pending],
-            "invitableRoles": sorted(r.value for r in invitable_roles(g.u.role)),
+            "invitableRoles": sorted(r.value for r in invitable_roles(g.u)),
             # "email" | "link" | "none": whether an invite can reach anyone right now
             "inviteDelivery": accounts.invite_delivery(),
+            # The switches an owner may set per person, in words, with each role's defaults.
+            "permissionSections": sections_for_page(),
         }
     )
 
@@ -75,7 +77,10 @@ def update_user(user_id: int):
     d = request.get_json(silent=True) or {}
     role = _role(d["role"]) if "role" in d else None
     disabled = bool(d["disabled"]) if "disabled" in d else None
-    user = accounts.update_user(g.u, user_id, role=role, disabled=disabled)
+    permissions = d["permissions"] if "permissions" in d else None
+    if "permissions" in d and not isinstance(permissions, dict):
+        raise AccountError("say which permissions to change", 400)
+    user = accounts.update_user(g.u, user_id, role=role, disabled=disabled, permissions=permissions)
     return jsonify(serializers.user(user))
 
 

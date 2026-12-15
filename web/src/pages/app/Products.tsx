@@ -18,7 +18,7 @@ export function Products() {
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const [price, setPrice] = useState('')
-  const write = can('inventory.write')
+  const write = can('products.manage')
 
   if (q.isPending) return <p className="muted">Loading…</p>
   if (q.isError) return <p className="form-error">Could not load products.</p>

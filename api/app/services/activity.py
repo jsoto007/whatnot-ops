@@ -202,7 +202,19 @@ def _user_updated(d: dict, target: str) -> str:
         parts.append(f"changed {who}'s role from {role_label(old)} to {role_label(new)}")
     if "disabled" in d:
         parts.append(f"{'turned off' if d['disabled'][1] else 'turned back on'} {who}'s access")
-    text = "; ".join(parts)
+    if d.get("permissionsReset"):
+        parts.append(f"put {who}'s permissions back to the role's")
+    perms = d.get("permissions")
+    if isinstance(perms, dict):
+        from .permissions import permission_label
+
+        given = [permission_label(p) for p, (_, now) in perms.items() if now]
+        taken = [permission_label(p) for p, (_, now) in perms.items() if not now]
+        if given:
+            parts.append(f"let {who}: {', '.join(given)}")
+        if taken:
+            parts.append(f"took from {who}: {', '.join(taken)}")
+    text = "; ".join(parts) or f"changed {who}"
     return text[:1].upper() + text[1:]
 
 

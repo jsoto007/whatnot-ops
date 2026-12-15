@@ -111,7 +111,8 @@ export function Inventory() {
   const searchFor = deferredQ.trim().toLowerCase()
   const shown = active.filter(FILTERS.find((f) => f.key === filter)!.match).filter((s) => !searchFor || (haystacks.get(s.id) ?? '').includes(searchFor))
   const shelfUnits = active.reduce((n, s) => n + Math.max(0, s.onHand), 0)
-  const shelfValue = active.reduce((n, s) => n + Math.max(0, s.onHand) * (s.priceCents ?? 0), 0)
+  // No list prices without money.prices (the server leaves them out): "units" only.
+  const shelfValue = can('money.prices') ? active.reduce((n, s) => n + Math.max(0, s.onHand) * (s.priceCents ?? 0), 0) : 0
   const held = active.reduce((n, s) => n + s.reserved, 0)
   const short = active.filter((s) => s.short > 0)
   const toBuy = short.reduce((n, s) => n + s.short, 0)
@@ -157,12 +158,16 @@ export function Inventory() {
             <Link className="btn ghost" to="/app/inventory/whatnot">
               Whatnot listings
             </Link>
-            <button type="button" className="btn ghost" onClick={() => setPanel(panel?.kind === 'import' ? null : { kind: 'import' })} data-testid="toggle-import">
-              <Icon name="upload" size={16} /> {panel?.kind === 'import' ? 'Hide import' : 'Import sheet'}
-            </button>
-            <button type="button" className="btn primary" onClick={() => setPanel({ kind: 'add' })}>
-              <Icon name="plus" size={16} /> Add new item
-            </button>
+            {can('products.manage') && (
+              <>
+                <button type="button" className="btn ghost" onClick={() => setPanel(panel?.kind === 'import' ? null : { kind: 'import' })} data-testid="toggle-import">
+                  <Icon name="upload" size={16} /> {panel?.kind === 'import' ? 'Hide import' : 'Import sheet'}
+                </button>
+                <button type="button" className="btn primary" onClick={() => setPanel({ kind: 'add' })}>
+                  <Icon name="plus" size={16} /> Add new item
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
