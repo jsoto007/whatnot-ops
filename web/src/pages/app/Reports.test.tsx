@@ -10,13 +10,13 @@ const auth: AuthState = {
   me: {
     user: { id: 1, email: 'm@x.test', name: 'Mia', role: 'viewer', disabled: false, createdAt: '', lastLoginAt: null },
     organization: { id: 1, name: 'Demo', slug: 'demo', hostUsername: null },
-    permissions: ['reports.view'],
+    permissions: ['reports.view', 'money.prices', 'money.totals', 'money.payouts'],
   },
   loading: false,
   signupsOpen: false,
   signupAdminOnly: false,
   setupCodeRequired: false,
-  can: (p) => p === 'reports.view',
+  can: (p) => auth.me!.permissions.includes(p),
   setMe: () => {},
   logout: async () => {},
 }

@@ -11,6 +11,7 @@ from ..models import Product, Sku
 from ..services import audit, catalog, inventory, ratelimit, stock
 from ..services.catalog import CatalogError
 from ..services.inventory import Actor, InventoryError
+from ..services.permissions import allowed
 
 bp = Blueprint("catalog", __name__)
 
@@ -42,7 +43,7 @@ def list_products():
 
 
 @bp.post("/products")
-@require("inventory.write")
+@require("products.manage")
 def create_product():
     d = _body()
     p = catalog.create_product(
@@ -61,7 +62,7 @@ def create_product():
 
 
 @bp.patch("/products/<int:product_id>")
-@require("inventory.write")
+@require("products.manage")
 def update_product(product_id: int):
     p = catalog.get_product(g.u.organization_id, product_id)
     d = _body()
@@ -85,7 +86,7 @@ def update_product(product_id: int):
 
 
 @bp.post("/products/<int:product_id>/skus")
-@require("inventory.write")
+@require("products.manage")
 def add_sku(product_id: int):
     p = catalog.get_product(g.u.organization_id, product_id)
     d = _body()
@@ -101,12 +102,22 @@ def add_sku(product_id: int):
     return jsonify({"sku": serializers.sku(s)}), 201
 
 
+#: What someone who handles stock may change on an item without managing products.
+STOCK_FIELDS = frozenset({"weightOz", "lowStockAt"})
+
+
 @bp.patch("/skus/<int:sku_id>")
-@require("inventory.write")
+@require()
 def update_sku(sku_id: int):
     d = _body()
     keys = ("code", "name", "priceCents", "weightOz", "lowStockAt", "active")
     fields = {k: d[k] for k in keys if k in d}
+    stock_only = set(fields) <= STOCK_FIELDS
+    if not (allowed(g.u, "products.manage") or (stock_only and allowed(g.u, "inventory.write"))):
+        return jsonify({"error": "you do not have permission to do that"}), 403
+    if "priceCents" in fields and not allowed(g.u, "money.prices"):
+        # Who may not see prices may not set one either (the page never sends it then).
+        return jsonify({"error": "you do not have permission to do that"}), 403
     for k in ("code", "name"):
         if k in fields and fields[k] is not None and not isinstance(fields[k], str):
             raise CatalogError(f"{k} must be text")
@@ -139,7 +150,7 @@ def update_sku(sku_id: int):
 
 
 @bp.post("/skus/<int:sku_id>/aliases")
-@require("inventory.write")
+@require("products.manage")
 def add_alias(sku_id: int):
     s = catalog.get_sku(g.u.organization_id, sku_id)
     alias = _body().get("alias", "")
@@ -157,7 +168,7 @@ def add_alias(sku_id: int):
 
 
 @bp.delete("/aliases/<int:alias_id>")
-@require("inventory.write")
+@require("products.manage")
 def remove_alias(alias_id: int):
     catalog.remove_alias(g.u.organization_id, alias_id)
     audit.record(
@@ -198,6 +209,14 @@ def activity():
 @require("inventory.write")
 def receive():
     d = _body()
+    lines = d.get("lines")
+    if (
+        isinstance(lines, list)
+        and any(isinstance(x, dict) and x.get("new") for x in lines)
+        and not allowed(g.u, "products.manage")
+    ):
+        # A new line makes a new product.
+        return jsonify({"error": "you do not have permission to do that"}), 403
     r = stock.receive(
         g.u.organization_id,
         d.get("lines"),
@@ -288,6 +307,9 @@ def adjust(sku_id: int):
 @bp.post("/inventory/import")
 @require("inventory.write")
 def import_sheet():
+    if not allowed(g.u, "products.manage"):
+        # The sheet adds products as well as counts.
+        return jsonify({"error": "you do not have permission to do that"}), 403
     ratelimit.per_user("import", g.u.id, 30, 600)
     d = _body()
     text = d.get("csv") or ""

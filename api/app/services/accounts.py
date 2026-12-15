@@ -345,7 +345,7 @@ def create_invite(inviter: User, email: str, role: Role) -> tuple[Invite, str]:
     if invite_delivery() == "none":
         raise AccountError(INVITES_NEED_EMAIL, 503)
     email = normalise_email(email)
-    allowed = invitable_roles(inviter.role)
+    allowed = invitable_roles(inviter)
     if role not in allowed:
         raise AccountError(
             f"your role ({role_label(inviter.role)}) cannot invite someone as {role_label(role)}",
@@ -462,7 +462,7 @@ def revoke_invite(actor: User, invite_id: int) -> None:
         raise AccountError("invite not found", 404)
     from .permissions import invitable_roles, role_label
 
-    if invite.role not in invitable_roles(actor.role):
+    if invite.role not in invitable_roles(actor):
         raise AccountError(
             f"your role ({role_label(actor.role)}) cannot withdraw an invite for "
             f"{role_label(invite.role)}",
@@ -483,12 +483,21 @@ def revoke_invite(actor: User, invite_id: int) -> None:
 
 
 def update_user(
-    actor: User, user_id: int, *, role: Role | None = None, disabled: bool | None = None
+    actor: User,
+    user_id: int,
+    *,
+    role: Role | None = None,
+    disabled: bool | None = None,
+    permissions: dict | None = None,
 ) -> User:
+    """`permissions`: {permission: True | False | None} for this one person, None meaning
+    "as their role". Only the owner calls this (team.manage)."""
     user = db.session.get(User, user_id)
     if user is None or user.organization_id != actor.organization_id:
         raise AccountError("user not found", 404)
     changes: dict = {}
+    if permissions is not None and role is not None and role != user.role:
+        raise AccountError("change the role first, then set this person's permissions", 409)
     if is_protected(user.email) and ((role is not None and role != Role.owner) or disabled):
         raise AccountError(
             "this account is the shop's protected owner and cannot be changed here",
@@ -505,6 +514,10 @@ def update_user(
             raise AccountError("the last owner cannot be demoted", 409)
         changes["role"] = [user.role.value, role.value]
         user.role = role
+        # A new role starts from its own defaults: what was set apart for the old one goes.
+        if user.permission_overrides:
+            changes["permissionsReset"] = True
+            user.permission_overrides = None
         user.session_token = secrets.token_hex(16)  # permissions changed: re-login
     if disabled is not None and disabled != user.disabled:
         if user.id == actor.id:
@@ -514,7 +527,10 @@ def update_user(
         changes["disabled"] = [user.disabled, disabled]
         user.disabled = disabled
         user.session_token = secrets.token_hex(16)
-    if changes and (disabled or "role" in changes):
+    lost_grant = False
+    if permissions is not None:
+        lost_grant = _set_permissions(user, permissions, changes)
+    if changes and (disabled or "role" in changes or lost_grant):
         _withdraw_grants(user)
     if changes:
         audit.record(
@@ -527,6 +543,37 @@ def update_user(
         )
         db.session.commit()
     return user
+
+
+def _set_permissions(user: User, asked: dict, changes: dict) -> bool:
+    """Apply the owner's yes/no/default for one person, storing only what differs from
+    their role. Returns whether they lost a way to hand out access (invites, laptop keys),
+    which then stops working like on a demotion (_withdraw_grants)."""
+    from .permissions import SETTABLE, clean_overrides, effective, role_defaults
+
+    if not isinstance(asked, dict) or not asked:
+        raise AccountError("say which permissions to change", 400)
+    if user.role is Role.owner:
+        raise AccountError("an owner always has every permission", 409)
+    for p, v in asked.items():
+        if p not in SETTABLE:
+            raise AccountError("that permission cannot be set for one person", 400)
+        if v is not None and not isinstance(v, bool):
+            raise AccountError("say yes, no or as the role", 400)
+    before = effective(user.role, user.permission_overrides)
+    defaults = role_defaults(user.role)
+    stored = clean_overrides(user.permission_overrides)
+    for p, v in asked.items():
+        if v is None or v == (p in defaults):
+            stored.pop(p, None)
+        else:
+            stored[p] = v
+    user.permission_overrides = dict(sorted(stored.items())) or None
+    after = effective(user.role, user.permission_overrides)
+    diff = {p: [p in before, p in after] for p in sorted(before ^ after)}
+    if diff:
+        changes["permissions"] = diff
+    return any(p in before and p not in after for p in ("team.invite", "devices.manage"))
 
 
 def _restore_admin(user: User) -> None:
@@ -591,7 +638,7 @@ def _withdraw_grants(user: User) -> None:
         .values(expires_at=func.least(DevicePairing.expires_at, now()))
         .execution_options(synchronize_session=False)
     )
-    if not user.disabled and allowed(user.role, "devices.manage"):
+    if not user.disabled and allowed(user, "devices.manage"):
         return  # e.g. manager -> owner: still hands out keys, so theirs keep working
     revoked = db.session.execute(
         update(Device)

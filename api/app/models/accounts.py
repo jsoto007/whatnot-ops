@@ -48,6 +48,9 @@ class User(db.Model):
         DateTime(timezone=True), nullable=False, default=utcnow
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the owner turned on or off for this one person, against their role's defaults
+    # ({"money.prices": false}); only the differences. services/permissions.py reads it.
+    permission_overrides: Mapped[dict | None] = mapped_column(JSON)
 
     organization: Mapped[Organization] = relationship()
 

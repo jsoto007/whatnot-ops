@@ -1210,3 +1210,12 @@ body.sheet-open, body.modal-open { overflow: hidden; }
 .field.check.licence-check { align-items: flex-start; margin-top: var(--space-1); }
 .field.check.licence-check input { margin-top: 3px; flex: none; }
 .field.check.licence-check span { font-weight: 500; font-size: 14px; color: var(--text); line-height: 1.4; }
+
+/* Team → Permissions: one person's switches, section by section. */
+.perm-row td { white-space: normal; background: rgba(255, 255, 255, 0.35); }
+.perm-editor { display: grid; gap: var(--space-3); }
+.perm-sections { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-3); }
+.perm-section { border: 1px solid var(--border); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); margin: 0; display: grid; gap: var(--space-2); }
+.perm-section legend { font-weight: 600; font-size: 13px; padding: 0 var(--space-1); }
+.perm-item { display: flex; align-items: center; gap: var(--space-2); font-size: 14px; }
+.perm-changed { font-size: 11px; color: var(--text-muted); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0 var(--space-1); }

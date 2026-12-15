@@ -2,7 +2,7 @@ import { lazy, Suspense, type ComponentType } from 'react'
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes } from 'react-router'
 import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/useAuth'
-import { RedirectIfAuthed, RequireAuth, RequirePermission } from './auth/guards'
+import { AppHome, RedirectIfAuthed, RequireAuth, RequirePermission } from './auth/guards'
 import { Footer } from './components/Footer'
 import { Login } from './pages/Login'
 import { Signup } from './pages/Signup'
@@ -101,21 +101,29 @@ export function App() {
           </Route>
           <Route path="/app" element={<RequireAuth />}>
             <Route element={<AppLayout />}>
-              <Route index element={<Dashboard />} />
-              <Route path="shows" element={<Shows />} />
-              <Route path="shows/:id" element={<ShowDetail />} />
-              <Route path="orders" element={<Orders />} />
-              <Route path="orders/giveaways" element={<Giveaways />} />
-              <Route path="orders/pick-list/:showId" element={<PickList />} />
-              <Route path="orders/slips/:showId" element={<OrderSlips />} />
-              <Route path="orders/shipping/:showId" element={<Shipping />} />
-              <Route path="orders/:id" element={<OrderDetail />} />
-              <Route path="buyers" element={<Buyers />} />
-              <Route path="buyers/:name" element={<BuyerPage />} />
-              <Route path="inventory" element={<Inventory />} />
-              <Route path="inventory/whatnot" element={<WhatnotListings />} />
-              <Route path="products" element={<Products />} />
-              <Route path="shelves" element={<Shelves />} />
+              <Route index element={<AppHome dashboard={<Dashboard />} />} />
+              <Route element={<RequirePermission permission="shows.view" />}>
+                <Route path="shows" element={<Shows />} />
+                <Route path="shows/:id" element={<ShowDetail />} />
+                <Route path="shelves" element={<Shelves />} />
+              </Route>
+              <Route element={<RequirePermission permission="orders.view" />}>
+                <Route path="orders" element={<Orders />} />
+                <Route path="orders/giveaways" element={<Giveaways />} />
+                <Route path="orders/pick-list/:showId" element={<PickList />} />
+                <Route path="orders/slips/:showId" element={<OrderSlips />} />
+                <Route path="orders/shipping/:showId" element={<Shipping />} />
+                <Route path="orders/:id" element={<OrderDetail />} />
+              </Route>
+              <Route element={<RequirePermission permission="buyers.view" />}>
+                <Route path="buyers" element={<Buyers />} />
+                <Route path="buyers/:name" element={<BuyerPage />} />
+              </Route>
+              <Route element={<RequirePermission permission="inventory.view" />}>
+                <Route path="inventory" element={<Inventory />} />
+                <Route path="inventory/whatnot" element={<WhatnotListings />} />
+                <Route path="products" element={<Products />} />
+              </Route>
               <Route element={<RequirePermission permission="review.act" />}>
                 <Route path="review" element={<Review />} />
                 <Route path="review/:showId" element={<Review />} />

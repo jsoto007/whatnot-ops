@@ -18,9 +18,7 @@ def _date(s: str | None) -> date | None:
 
 
 @bp.get("/dashboard")
-@require(
-    "shows.view", heavy=True
-)  # the landing page for every role; it shows nothing the show pages do not
+@require("dashboard.view", heavy=True)  # the landing page; the owner may take it from a person
 def get_dashboard():
     return jsonify(dashboard.overview(g.u.organization_id))
 
@@ -32,8 +30,10 @@ def get_counts():
 
 
 @bp.get("/dashboard/whatnot")
-@require("reports.view", heavy=True)  # money: for those who may read reports, not packing
+@require("reports.view", heavy=True)  # Whatnot's sales card: reports, and totals below
 def get_dashboard_whatnot():
+    if not allowed(g.u, "money.totals"):
+        return _no_money()  # its ledger inside also needs money.payouts (money_view)
     days = request.args.get("days", 30, type=int)
     if days not in dashboard.PERIODS:
         return jsonify({"error": "Pick the last 7, 30 or 90 days."}), 400
@@ -53,10 +53,24 @@ def get_show_dashboard(show_id: int):
             "topSkus": dashboard.top_skus(g.u.organization_id, show_id=show.id),
             "winnersWithoutPurchase": dashboard.winners_without_purchase(show),
             # Whatnot's own results and ledger for the show: money, so for those who may
-            # read reports (not the packing role).
-            "whatnot": dashboard.whatnot_show(show) if allowed(g.u.role, "reports.view") else None,
+            # see sales totals (the ledger inside also needs money.payouts: money_view).
+            "whatnot": dashboard.whatnot_show(show) if _whatnot_figures() else None,
         }
     )
+
+
+def _may_download() -> bool:
+    """The sheets carry every price and total: a person must be allowed both (an Excel
+    file cannot be stripped the way a JSON answer is, services/money_view.py)."""
+    return allowed(g.u, "money.prices") and allowed(g.u, "money.totals")
+
+
+def _whatnot_figures() -> bool:
+    return allowed(g.u, "reports.view") and allowed(g.u, "money.totals")
+
+
+def _no_money():
+    return jsonify({"error": "you do not have permission to do that"}), 403
 
 
 REPORTS_PER_10_MIN = 30
@@ -98,6 +112,8 @@ def _overview_range(org_id: int, since: date | None, until: date | None):
 @bp.get("/reports/show/<int:show_id>.xlsx")
 @require("reports.view")
 def show_report(show_id: int):
+    if not _may_download():
+        return _no_money()
     ratelimit.per_user("report", g.u.id, REPORTS_PER_10_MIN, 600)  # built synchronously
     show = db.session.get(Show, show_id)
     if show is None or show.organization_id != g.u.organization_id:
@@ -116,6 +132,8 @@ def show_report(show_id: int):
 @bp.get("/reports/overview.xlsx")
 @require("reports.view")
 def overview_report():
+    if not _may_download():
+        return _no_money()
     ratelimit.per_user("report", g.u.id, REPORTS_PER_10_MIN, 600)
     try:
         since, until = _date(request.args.get("from")), _date(request.args.get("to"))

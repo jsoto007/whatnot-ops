@@ -32,7 +32,7 @@ LICENCE_TITLE = "Sales Ops License and Data Terms"
 
 
 def may_accept(user: User) -> bool:
-    return allowed(user.role, "licence.accept") and not is_support(user.email)
+    return allowed(user, "licence.accept") and not is_support(user.email)
 
 
 def accepted(org_id: int, version: str | None = None) -> bool:

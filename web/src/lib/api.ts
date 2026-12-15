@@ -103,6 +103,10 @@ export interface User {
   isAdmin?: boolean
   createdAt: string
   lastLoginAt: string | null
+  /** What they may do: their role's permissions with what the owner set for them. */
+  permissions?: string[]
+  /** What the owner turned on (true) or off (false) for this one person. */
+  customPermissions?: Record<string, boolean>
 }
 /** How winners get their product: they pick in chat, or the listing is the product. */
 export type SaleMode = 'winners_pick' | 'listing'
@@ -292,8 +296,10 @@ export interface ImportRow {
   error: string | null
 }
 
+/** A sum the server left out (the person may not see that money: services/money_view.py)
+ * reads as a dash, never "$NaN" or "$0.00". */
 export const money = (cents: number | null | undefined) =>
-  cents == null ? '—' : (cents / 100).toLocaleString(undefined, { style: 'currency', currency: 'USD' })
+  cents == null || !Number.isFinite(cents) ? '—' : (cents / 100).toLocaleString(undefined, { style: 'currency', currency: 'USD' })
 
 // ---------- parser / sales / review (Phase 5) ----------
 export type EventKind = 'sale' | 'claim' | 'gift' | 'cancel' | 'payment_failed' | 'no_pick' | 'listing' | 'chatter'

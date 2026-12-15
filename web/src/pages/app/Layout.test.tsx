@@ -8,7 +8,7 @@ const auth: AuthState = {
   me: {
     user: { id: 1, email: 'o@x.test', name: 'Olive Owner', role: 'owner', disabled: false, createdAt: '', lastLoginAt: null },
     organization: { id: 1, name: 'Demo Card Shop', slug: 'demo', hostUsername: null },
-    permissions: ['shows.view', 'orders.view', 'review.act', 'inventory.view', 'reports.view', 'team.view', 'devices.manage'],
+    permissions: ['dashboard.view', 'shows.view', 'orders.view', 'review.act', 'inventory.view', 'reports.view', 'team.view', 'devices.manage'],
   },
   loading: false,
   signupsOpen: false,

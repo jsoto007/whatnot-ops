@@ -518,7 +518,7 @@ def test_the_orders_list_names_each_wins_gifts_and_the_audit_reads_in_words(
     app, client, world, blue, sign_in
 ):
     sale_id = paid_sale(app, world)
-    h = sign_in(world["org"], "manager")
+    h = sign_in(world["org"], "manager", money=True)
     url = f"/api/orders/sales/{sale_id}/gift-items"
     gid = client.post(url, json={"skuId": blue}, headers=h).get_json()["giftId"]
     row = client.get("/api/orders?status=queue", headers=h).get_json()["orders"][0]["sales"][0]

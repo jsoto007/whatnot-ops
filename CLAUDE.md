@@ -33,7 +33,19 @@ commands.
   403). Routes declare a permission with
   `@require("…")` (`api/app/auth.py`); the role → permission matrix is only
   in `api/app/services/permissions.py`, and the SPA gets the user's list
-  from `/api/auth/me`. Every state change writes `audit_log`
+  from `/api/auth/me`. **Per person** (Soto's call 2026-12-15): the role gives the
+  defaults and the owner turns any settable permission on or off for one person on the
+  Team page (`users.permission_overrides`, only the differences; `allowed(user, …)`,
+  never `allowed(user.role, …)` for a person). Owners hold everything; `OWNER_ONLY`
+  is never given to anyone else; a role change starts again from the new role; losing
+  `team.invite`/`devices.manage` withdraws invites and laptop keys like a demotion.
+  **Money is the owner's by default** (`money.prices`, `money.totals`,
+  `money.payouts`, and `reports.view`, which is all money). It never leaves the server
+  for someone without it: `services/money_view.py` strips money keys from every JSON
+  answer (an unknown `*Cents` key is hidden from anyone lacking any money permission:
+  name a new money key there) and masks server-written amounts in sentences. A file
+  that cannot be stripped (the Excel sheets) is refused instead.
+  `tests/test_owner_permissions.py` sweeps every GET page for leaks. Every state change writes `audit_log`
   (`services/audit.py`).
 - Ingest auth is a per-device API key, only its SHA-256 is stored
   (`api/app/services/devices.py`). Laptops normally get it by pairing: the

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../../auth/useAuth'
 import { Field, Form } from '../../components/Form'
@@ -11,6 +11,51 @@ interface TeamData {
   invitableRoles: Role[]
   /** How an invite reaches the person right now; "none" means inviting is refused. */
   inviteDelivery: 'email' | 'link' | 'none'
+  /** The switches the owner may set per person, in words, with which roles have each by default. */
+  permissionSections?: PermissionSection[]
+}
+
+export interface PermissionSection {
+  key: string
+  label: string
+  items: { permission: string; label: string; defaultFor: Role[] }[]
+}
+
+/** One person's switches, section by section. Each change is saved at once; the server
+ * decides what they may do and strips the money they may not see. */
+export function PermissionsEditor({ user, sections, onSave, busy }: { user: User; sections: PermissionSection[]; onSave: (changes: Record<string, boolean | null>) => void; busy: boolean }) {
+  const have = new Set(user.permissions ?? [])
+  const custom = user.customPermissions ?? {}
+  const changed = Object.keys(custom)
+  return (
+    <div className="perm-editor" data-testid={`permissions-${user.id}`}>
+      <p className="muted small">
+        Starts from what a {roleLabel(user.role)} may do. A changed switch is marked “changed”. Changing the role puts them all back.
+      </p>
+      <div className="perm-sections">
+        {sections.map((sec) => (
+          <fieldset key={sec.key} className="perm-section">
+            <legend>{sec.label}</legend>
+            {sec.items.map((it) => {
+              const on = have.has(it.permission)
+              return (
+                <label key={it.permission} className="perm-item">
+                  <input type="checkbox" checked={on} disabled={busy} onChange={() => onSave({ [it.permission]: !on })} />
+                  <span>{it.label}</span>
+                  {it.permission in custom && <span className="perm-changed">changed</span>}
+                </label>
+              )
+            })}
+          </fieldset>
+        ))}
+      </div>
+      {changed.length > 0 && (
+        <button type="button" className="btn small ghost" disabled={busy} onClick={() => onSave(Object.fromEntries(changed.map((p) => [p, null])))}>
+          Back to what a {roleLabel(user.role)} may do
+        </button>
+      )}
+    </div>
+  )
 }
 
 export function Team() {
@@ -19,17 +64,19 @@ export function Team() {
   const team = useQuery({ queryKey: ['team'], queryFn: () => apiGet<TeamData>('/api/team') })
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<Role>('fulfillment')
+  const [editing, setEditing] = useState<number | null>(null)
   const [lastInvite, setLastInvite] = useState<{ email: string; acceptUrl?: string; emailSent: boolean } | null>(null)
   const refresh = () => qc.invalidateQueries({ queryKey: ['team'] })
   const update = useMutation({
-    mutationFn: (v: { id: number; role?: Role; disabled?: boolean }) => api('PATCH', `/api/team/users/${v.id}`, v),
+    mutationFn: ({ id, ...body }: { id: number; role?: Role; disabled?: boolean; permissions?: Record<string, boolean | null> }) => api('PATCH', `/api/team/users/${id}`, body),
     onSuccess: refresh,
   })
   const revoke = useMutation({ mutationFn: (id: number) => api('DELETE', `/api/team/invites/${id}`), onSuccess: refresh })
 
   if (team.isPending) return <p className="muted">Loading…</p>
   if (team.isError) return <p className="form-error">Could not load the team.</p>
-  const { users, invites, invitableRoles, inviteDelivery } = team.data
+  const { users, invites, invitableRoles, inviteDelivery, permissionSections = [] } = team.data
+  const mayEdit = (u: User) => can('team.manage') && u.role !== 'owner' && !u.isAdmin && permissionSections.length > 0
   return (
     <section>
       <h2>Team</h2>
@@ -45,7 +92,8 @@ export function Team() {
         </thead>
         <tbody>
           {users.map((u) => (
-            <tr key={u.id} className={u.disabled ? 'disabled' : ''}>
+            <Fragment key={u.id}>
+            <tr className={u.disabled ? 'disabled' : ''}>
               <td>
                 {u.name}
                 {u.isAdmin && (
@@ -71,6 +119,12 @@ export function Team() {
               <td>{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : '—'}</td>
               {can('team.manage') && (
                 <td>
+                  {mayEdit(u) && (
+                    <button className="btn small ghost" aria-expanded={editing === u.id} onClick={() => setEditing(editing === u.id ? null : u.id)}>
+                      {editing === u.id ? 'Close' : 'Permissions'}
+                      {Object.keys(u.customPermissions ?? {}).length > 0 && editing !== u.id ? ' · changed' : ''}
+                    </button>
+                  )}{' '}
                   {u.id !== me?.user.id && !u.isAdmin && (
                     <button className="btn small" onClick={() => update.mutate({ id: u.id, disabled: !u.disabled })}>
                       {u.disabled ? 'Enable' : 'Disable'}
@@ -79,6 +133,14 @@ export function Team() {
                 </td>
               )}
             </tr>
+            {editing === u.id && mayEdit(u) && (
+              <tr className="perm-row">
+                <td colSpan={5}>
+                  <PermissionsEditor user={u} sections={permissionSections} busy={update.isPending} onSave={(permissions) => update.mutate({ id: u.id, permissions })} />
+                </td>
+              </tr>
+            )}
+            </Fragment>
           ))}
         </tbody>
       </table>

@@ -68,14 +68,18 @@ def hold_maker(user_id: int, org_id: int) -> bool:
     FOR SHARE (or stronger) works: FOR KEY SHARE does not conflict with that UPDATE.
     tests/test_security.py pins the conflict."""
     from ..models import User
-    from .permissions import allowed
+    from .permissions import effective
 
     row = db.session.execute(
-        select(User.disabled, User.role)
+        select(User.disabled, User.role, User.permission_overrides)
         .where(User.id == user_id, User.organization_id == org_id)
         .with_for_update(read=True)
     ).one_or_none()
-    return row is not None and not row.disabled and allowed(row.role, "devices.manage")
+    return (
+        row is not None
+        and not row.disabled
+        and "devices.manage" in effective(row.role, row.permission_overrides)
+    )
 
 
 def device_for_key(key: str | None) -> Device | None:

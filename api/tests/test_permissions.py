@@ -10,7 +10,7 @@ def test_owner_has_every_permission():
 
 def test_viewer_is_read_only():
     for p in permissions_for(Role.viewer):
-        assert p.endswith(".view") or p == "reports.view", p
+        assert p.endswith(".view") or p.startswith("money."), p
 
 
 def test_fulfillment_can_fulfill_but_not_manage():

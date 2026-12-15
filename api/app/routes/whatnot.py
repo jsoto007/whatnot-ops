@@ -188,7 +188,7 @@ LEDGER_READS_PER_HOUR = 30
 
 
 @bp.get("/ledger")
-@require("reports.view", heavy=True)
+@require("money.payouts", heavy=True)
 def ledger():
     """Whatnot's financial ledger as the app holds it: fees, refunds, tips, net per show."""
     org_id = g.u.organization_id

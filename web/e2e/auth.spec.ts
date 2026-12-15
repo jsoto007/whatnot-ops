@@ -64,6 +64,13 @@ test('owner signs up, creates a device key, invites fulfillment who gets a limit
   // The owner sees Pat in the team and the activity log records it.
   await page.reload()
   await expect(page.locator('table').first()).toContainText('Pat Packer')
+  // A packer starts with no money; the owner gives Pat sale prices, one switch.
+  await page.getByRole('button', { name: 'Permissions' }).click()
+  const prices = page.getByRole('checkbox', { name: 'Sale prices (each win, order and refund)' })
+  await expect(prices).not.toBeChecked()
+  await prices.click()
+  await expect(prices).toBeChecked()
+  await expect(page.getByText('changed', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Settings' }).click()
   await expect(page.getByText('Joined the shop as Fulfillment')).toBeVisible()
   await expect(page.getByText('invite.accepted')).toHaveCount(0) // words, never action codes

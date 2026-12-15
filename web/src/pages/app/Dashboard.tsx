@@ -21,6 +21,8 @@ function duration(startIso: string, endIso: string): string {
 
 /** The four numbers an owner asks about first (used on a show page). */
 export function Kpis({ t, totals, label }: { t?: ShowTiles; totals?: Record<string, number>; label?: string }) {
+  // Sales totals are the owner's to give (money.totals); the server sends none without it.
+  const seeTotals = useAuth().can('money.totals')
   const v = (k: keyof ShowTiles) => (t ? ((t[k] as number | undefined) ?? 0) : (totals?.[k] ?? 0))
   const buyers = v('buyers')
   // "Paid revenue" is what is paid here: the same figure as the Revenue sheet and the Buyers
@@ -44,9 +46,9 @@ export function Kpis({ t, totals, label }: { t?: ShowTiles; totals?: Record<stri
   )
   return (
     <div className="tiles primary" aria-label={label ?? 'Key numbers'}>
-      {tile('Paid revenue', money(paid), 'paid', paidNote)}
+      {seeTotals && tile('Paid revenue', money(paid), 'paid', paidNote)}
       {tile('Items sold', v('itemsSold'), 'items', `${v('cancelled')} cancelled or failed`)}
-      {tile('Buyers', buyers, 'buyers', buyers ? `${money(avg)} paid per buyer` : 'no buyers yet')}
+      {tile('Buyers', buyers, 'buyers', !buyers ? 'no buyers yet' : seeTotals ? `${money(avg)} paid per buyer` : 'who won something')}
       {tile('Messages', v('messages'), 'messages', `${v('gifts')} gifts · ${v('noPicks')} no-picks · ${v('noWinner')} no winner`)}
     </div>
   )
@@ -129,7 +131,9 @@ function TopBuyers({ buyers }: { buyers: TopBuyer[] }) {
               </div>
               <div className="rank-num">
                 <div>{plural(b.items, 'item', 'items')}</div>
-                <div className={b.paidCents ? 'muted small' : 'small awaiting-ink'}>{b.paidCents ? `${money(b.paidCents)} paid` : 'not confirmed'}</div>
+                {b.paidCents === undefined ? null : (
+                  <div className={b.paidCents ? 'muted small' : 'small awaiting-ink'}>{b.paidCents ? `${money(b.paidCents)} paid` : 'not confirmed'}</div>
+                )}
               </div>
             </li>
           ))}
@@ -433,7 +437,7 @@ function attentionRows(a: Attention, can: (p: string) => boolean, lowStock: Over
       key: 'reconcile',
       icon: 'card',
       tone: 'grey',
-      title: `${money(total)} in sales not confirmed yet`,
+      title: Number.isFinite(total) ? `${money(total)} in sales not confirmed yet` : 'Sales not confirmed yet',
       sub: `The ${joinDates(dates)} ${dates.length === 1 ? 'show needs its' : 'shows need their'} Seller Hub export`,
       to: `/app/shows/${a.unreconciledShows[a.unreconciledShows.length - 1]!.showId}?tab=payments`,
       verb: 'Reconcile',
@@ -486,6 +490,7 @@ function Sparkline({ values }: { values: number[] }) {
 }
 
 function LiveBand({ live, host }: { live: NonNullable<Attention['live']>; host: string | null }) {
+  const seeTotals = useAuth().can('money.totals')
   const started = new Date(live.startedAt)
   return (
     <section className="live-band" aria-label="Live show" data-testid="live-card">
@@ -513,10 +518,12 @@ function LiveBand({ live, host }: { live: NonNullable<Attention['live']>; host: 
           <span>Buyers</span>
           <b>{live.buyers}</b>
         </div>
-        <div>
-          <span>Sales so far</span>
-          <b>{shortMoney(live.revenueSoldCents ?? live.revenuePaidCents + live.revenuePendingCents)}</b>
-        </div>
+        {seeTotals && (
+          <div>
+            <span>Sales so far</span>
+            <b>{shortMoney(live.revenueSoldCents ?? live.revenuePaidCents + live.revenuePendingCents)}</b>
+          </div>
+        )}
       </div>
       <div className="live-side">
         <Sparkline values={live.pace} />
@@ -553,7 +560,7 @@ interface ShowFigures {
   why?: string
 }
 
-function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, WhatnotShowMoney> }) {
+function ShowsCard({ shows, wn, seeTotals }: { shows: ShowTiles[]; wn?: Map<number, WhatnotShowMoney>; seeTotals: boolean }) {
   const fig = (s: ShowTiles): ShowFigures => {
     if (!wn) return { items: s.itemsSold, buyers: s.buyers, paid: s.revenuePaidCents, pending: s.revenuePendingCents }
     const w = wn.get(s.showId)
@@ -565,6 +572,7 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
     }
     return { items: w.items, buyers: w.buyers, paid: w.paidCents, pending: w.pendingCents, net: w.netCents }
   }
+  const { can } = useAuth()
   const rows = shows.map((s) => ({ s, f: fig(s) }))
   const pendingWord = wn ? 'payment pending' : 'not confirmed'
   const top = Math.max(1, ...rows.map(({ f }) => f.paid + f.pending))
@@ -580,6 +588,7 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
     <section className="dcard" aria-labelledby="shows-title">
       <div className="dcard-head pad">
         <h2 id="shows-title">Shows</h2>
+        {seeTotals && (
         <div className="legend">
           <span>
             <i className="sw paid" aria-hidden /> Paid
@@ -588,6 +597,7 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
             <i className="sw awaiting" aria-hidden /> {wn ? 'Payment pending' : 'Not confirmed'}
           </span>
         </div>
+        )}
       </div>
       {shows.length === 0 ? (
         <div className="empty inset">
@@ -607,10 +617,12 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
                   <th scope="col" className="num">
                     Buyers
                   </th>
-                  <th scope="col" className="rev-col">
-                    {wn ? 'Sales on Whatnot' : 'Revenue'}
-                  </th>
-                  {wn && (
+                  {seeTotals && (
+                    <th scope="col" className="rev-col">
+                      {wn ? 'Sales on Whatnot' : 'Revenue'}
+                    </th>
+                  )}
+                  {wn && seeTotals && can('money.payouts') && (
                     <th scope="col" className="num">
                       Net payout
                     </th>
@@ -631,6 +643,7 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
                     </td>
                     <td className="num">{num(f.items)}</td>
                     <td className="num">{num(f.buyers)}</td>
+                    {seeTotals && (
                     <td>
                       {f.items == null ? (
                         <span className="muted small">{f.why}</span>
@@ -644,7 +657,8 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
                         </div>
                       )}
                     </td>
-                    {wn && (
+                    )}
+                    {wn && seeTotals && can('money.payouts') && (
                       <td className="num" title={f.net == null && f.items != null ? 'Whatnot’s ledger has no line for this show yet' : undefined}>
                         {f.net == null ? '—' : money(f.net)}
                       </td>
@@ -666,10 +680,10 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
                     <b>{weekdayDate(s.date)}</b>
                     <StandsPill s={s} />
                   </div>
-                  {f.items == null ? null : bar(f)}
+                  {f.items == null || !seeTotals ? null : bar(f)}
                   <div className="show-card-foot">
                     <span>{f.items == null ? f.why : `${plural(f.items, 'item', 'items')} · ${plural(f.buyers ?? 0, 'buyer', 'buyers')}`}</span>
-                    {f.items == null ? null : (
+                    {f.items == null || !seeTotals ? null : (
                       <b>
                         {shortMoney(f.paid)} paid{f.pending ? ` + ${shortMoney(f.pending)}` : ''}
                         {f.net != null ? ` · ${money(f.net)} net` : ''}
@@ -686,7 +700,7 @@ function ShowsCard({ shows, wn }: { shows: ShowTiles[]; wn?: Map<number, Whatnot
   )
 }
 
-function MoneyCard({ totals }: { totals: Record<string, number> }) {
+function MoneyCard({ totals, seeTotals }: { totals: Record<string, number>; seeTotals: boolean }) {
   const paid = totals.revenuePaidCents ?? 0
   // Paid on Whatnot, product still to pick: shown apart, never added to "Paid" here.
   const toPick = totals.revenueToPickCents ?? 0
@@ -696,6 +710,12 @@ function MoneyCard({ totals }: { totals: Record<string, number> }) {
   const buyers = totals.buyers ?? 0
   return (
     <section className="dcard money" aria-labelledby="money-title">
+      {!seeTotals && (
+        <h2 id="money-title" className="eyebrow">
+          All shows
+        </h2>
+      )}
+      {seeTotals && (
       <div data-testid="tile-paid">
         <h2 id="money-title" className="eyebrow">
           Paid revenue · all shows
@@ -708,7 +728,8 @@ function MoneyCard({ totals }: { totals: Record<string, number> }) {
           </div>
         )}
       </div>
-      {sold > 0 && (
+      )}
+      {seeTotals && sold > 0 && (
         <div>
           <div className="comp-bar" role="img" aria-label={`Revenue: ${money(paid)} paid, ${money(pending)} not confirmed`}>
             {paid > 0 && <span className="paid" style={{ width: `${share}%` }} />}
@@ -733,7 +754,7 @@ function MoneyCard({ totals }: { totals: Record<string, number> }) {
         <div data-testid="tile-buyers">
           <span>Buyers</span>
           <b>{buyers}</b>
-          <span>{buyers ? `${money(Math.round(paid / buyers))} paid per buyer` : 'no buyers yet'}</span>
+          <span>{!buyers ? 'no buyers yet' : seeTotals ? `${money(Math.round(paid / buyers))} paid per buyer` : 'who won something'}</span>
         </div>
         <div data-testid="tile-messages">
           <span>Messages</span>
@@ -758,7 +779,8 @@ export function Dashboard() {
   // The money, sales and top buyers as Whatnot states them, for those who may read reports
   // (not the packing role). A shop not connected to Whatnot keeps the app's own numbers.
   const [days, setDays] = useState(30)
-  const mayReadMoney = can('reports.view')
+  const seeTotals = can('money.totals')
+  const mayReadMoney = can('reports.view') && seeTotals
   const wq = useQuery({
     queryKey: ['dashboard-whatnot', days],
     queryFn: () => apiGet<WhatnotMoney>(`/api/dashboard/whatnot?days=${days}`),
@@ -785,7 +807,7 @@ export function Dashboard() {
             {plural(d.totals.shows ?? 0, 'show', 'shows')} captured · refreshed {ago < 5 ? 'just now' : `${ago} seconds ago`}
           </div>
         </div>
-        {can('reports.view') && (
+        {can('reports.view') && can('money.prices') && seeTotals && (
           <a className="btn ghost" href="/api/reports/overview.xlsx" title="The last 30 days of shows, as an Excel workbook">
             <Icon name="download" size={16} /> Download report
           </a>
@@ -826,11 +848,11 @@ export function Dashboard() {
             </div>
           )}
         </section>
-        {wn ? <WhatnotMoneyCard m={wn} chosen={days} onDays={setDays} stale={wq.isPlaceholderData} /> : <MoneyCard totals={d.totals} />}
+        {wn ? <WhatnotMoneyCard m={wn} chosen={days} onDays={setDays} stale={wq.isPlaceholderData} /> : <MoneyCard totals={d.totals} seeTotals={seeTotals} />}
       </div>
       {wq.isError && <p className="form-error">Could not load Whatnot’s numbers; these are the app’s own.</p>}
 
-      <ShowsCard shows={d.shows} wn={wnShows} />
+      <ShowsCard shows={d.shows} wn={wnShows} seeTotals={seeTotals} />
 
       <div className="dash-row">
         {wn ? <WhatnotTopBuyers buyers={wn.topBuyers} days={wn.days} /> : <TopBuyers buyers={d.topBuyers} />}

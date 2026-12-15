@@ -111,7 +111,7 @@ def test_a_show_with_three_listings_and_no_laptop_from_the_first_order_to_the_sl
     # Two listings the shop already has on Whatnot: one carries the product's code, the
     # other was linked by a person.
     red, blue = listing(s, "Red special", sku="RED"), listing(s, "Blue special")
-    h = sign_in(s["org"], "manager")
+    h = sign_in(s["org"], "manager", money=True)
     assert client.post("/api/whatnot/catalog/read", headers=h).status_code in (200, 202)
     with app.app_context():
         blue_row = db.session.scalar(

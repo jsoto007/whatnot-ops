@@ -194,7 +194,7 @@ def test_each_shows_net_in_one_query_is_what_its_own_page_says(app, shop):
 def test_who_may_see_it_and_what_never_reaches_the_page(app, client, shop, sign_in):
     add(shop, "mika_r", 2500, buyer_id="u-4242")
     read(app, shop)
-    h = sign_in(shop["org"], role="viewer")
+    h = sign_in(shop["org"], role="viewer", money=True)
     r = client.get("/api/dashboard/whatnot?days=7")
     assert r.status_code == 200 and r.get_json()["sales"]["paidCents"] == 2500
     body = r.get_data(as_text=True)

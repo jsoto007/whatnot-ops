@@ -593,7 +593,7 @@ def test_every_reader_counts_both_products_and_the_money_still_adds_up(
 
     paid_sale(app, world)  # Red bundle, $25.00
     add(app, blue, 2)
-    h = sign_in(world["org"], "manager")
+    h = sign_in(world["org"], "manager", money=True)
     with app.app_context():
         show = db.session.get(Show, world["show"])
         sale = db.session.scalar(select(Sale))

@@ -141,7 +141,7 @@ def require(permission: str | None = None, *, heavy: bool = False):
                 ratelimit.per_user("write", user.id, WRITES_PER_MIN, 60)
             elif heavy:
                 ratelimit.per_user("heavy-read", user.id, HEAVY_READS_PER_MIN, 60)
-            if permission and not allowed(user.role, permission):
+            if permission and not allowed(user, permission):
                 return jsonify({"error": "you do not have permission to do that"}), 403
             return fn(*a, **kw)
 

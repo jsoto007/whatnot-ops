@@ -3,41 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
 import { Footer } from '../../components/Footer'
-import { Icon, type IconName } from '../../components/Icon'
+import { Icon } from '../../components/Icon'
+import { GROUPS } from './nav'
 import { LicenceBanner } from '../../components/Licence'
 import { apiGet, type NavCounts } from '../../lib/api'
 import { roleLabel } from '../../lib/labels'
 import { UpdateBanner } from './settings/UpdateExtension'
 import { WhatnotBanner } from './settings/WhatnotConnection'
-
-const GROUPS: { title: string; items: { to: string; label: string; permission: string; icon: IconName; end?: boolean }[] }[] = [
-  {
-    title: 'Operate',
-    items: [
-      { to: '/app', label: 'Dashboard', permission: 'shows.view', icon: 'dashboard', end: true },
-      { to: '/app/shows', label: 'Shows', permission: 'shows.view', icon: 'shows' },
-      { to: '/app/orders', label: 'Orders', permission: 'orders.view', icon: 'orders' },
-      { to: '/app/buyers', label: 'Buyers', permission: 'buyers.view', icon: 'buyers' },
-      { to: '/app/review', label: 'Review', permission: 'review.act', icon: 'review' },
-    ],
-  },
-  {
-    title: 'Catalog',
-    items: [
-      { to: '/app/inventory', label: 'Inventory', permission: 'inventory.view', icon: 'inventory' },
-      { to: '/app/products', label: 'Products', permission: 'inventory.view', icon: 'products' },
-      { to: '/app/shelves', label: 'Shelves', permission: 'shows.view', icon: 'shelves' },
-    ],
-  },
-  {
-    title: 'Admin',
-    items: [
-      { to: '/app/reports', label: 'Reports', permission: 'reports.view', icon: 'reports' },
-      { to: '/app/team', label: 'Team', permission: 'team.view', icon: 'team' },
-      { to: '/app/settings', label: 'Settings', permission: 'devices.manage', icon: 'settings' },
-    ],
-  },
-]
 
 const STORAGE_KEY = 'wn.sidebar'
 

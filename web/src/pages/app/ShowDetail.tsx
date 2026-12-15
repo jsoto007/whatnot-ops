@@ -215,7 +215,7 @@ export function ShowDetail() {
         <>
           {dash.data.whatnot && <WhatnotRecap w={dash.data.whatnot} />}
           <TopLists buyers={dash.data.topBuyers} skus={dash.data.topSkus} />
-          {can('reports.view') && (
+          {can('reports.view') && can('money.prices') && can('money.totals') && (
             <p>
               <a className="btn" href={`/api/reports/show/${id}.xlsx`}>
                 Download this show as .xlsx
@@ -302,7 +302,8 @@ function countBy(sales: Sale[]): Counts {
     const e = (c[s.status] ??= { n: 0, qty: 0, cents: 0 })
     e.n += 1
     e.qty += s.quantity
-    e.cents += (s.priceCents ?? 0) * s.quantity
+    // A price the server left out (money.prices) makes the sum unknown: shown as a dash.
+    e.cents += s.priceCents === undefined ? NaN : (s.priceCents ?? 0) * s.quantity
   }
   return c
 }
@@ -490,7 +491,7 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
                   )}
                 </td>
                 <td className="num">{s.quantity}</td>
-                <td className="num">{money((s.priceCents ?? 0) * s.quantity)}</td>
+                <td className="num">{money(s.priceCents === undefined ? undefined : (s.priceCents ?? 0) * s.quantity)}</td>
                 <td className="muted">{saleTypeLabel(s.saleType) || lotLabel(s.auctionType)}</td>
                 <td>
                   {canName(s, canReview) ? (
