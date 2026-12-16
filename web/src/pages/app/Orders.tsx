@@ -58,6 +58,8 @@ const saveHide = (on: boolean) => {
 
 const titleOf = (s: Sale) => (s.sku ? `${s.sku.productName}${s.sku.name ? ' ' + s.sku.name : ''}` : s.itemTitle || s.item || '?')
 const nameOf = (s: { productName: string; name: string }) => `${s.productName} ${s.name}`.trim()
+/** The listing a named win came from, lot number aside ("$1 BEAUTY PULLS"): the lot chips say which one. */
+const wonTitle = (s: Sale): string | null => (s.sku || (s.products ?? []).length > 0 ? s.itemTitle || s.item || null : null)
 /** A change to one sale's products: change one (which, when it holds several), or add one. */
 interface ProductChange {
   sale: Sale
@@ -584,16 +586,20 @@ const ROW_LOTS = 3
 /** "10 × $1 Beauty Pulls" with the lot numbers under it, one line per product. On the row
  *  (`compact`) a long title wraps to two lines at most and only the first products show. */
 function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
-  const groups = new Map<string, { title: string; qty: number; lots: number[]; unknown: boolean; notOurs: boolean; left: boolean; buyNow: boolean }>()
+  const groups = new Map<string, { title: string; qty: number; lots: number[]; auctions: string[]; unknown: boolean; notOurs: boolean; left: boolean; buyNow: boolean; auction: boolean }>()
   for (const s of (o.sales ?? []).filter((s) => STANDING.includes(s.status))) {
     // One line per product: a win with two products ("two for one") counts under both.
     const parts = (s.products ?? []).length > 0 ? s.products!.map((p) => ({ title: `${p.sku.productName}${p.sku.name ? ' ' + p.sku.name : ''}`, qty: p.quantity })) : [{ title: titleOf(s), qty: s.quantity }]
     for (const part of parts) {
-      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false, buyNow: false }
+      const g = groups.get(part.title) ?? { title: part.title, qty: 0, lots: [], auctions: [], unknown: !s.sku && !s.notOurs, notOurs: s.notOurs === true, left: false, buyNow: false, auction: false }
       // Settled with no product only when every win on the line is.
       g.notOurs = g.notOurs && s.notOurs === true
       g.left = g.left || s.leftUnnamed === true
       g.buyNow = g.buyNow || s.saleType === 'buy_it_now'
+      g.auction = g.auction || s.saleType !== 'buy_it_now'
+      // Once a product is named the line reads as the product: keep the listing it was won on.
+      const won = wonTitle(s)
+      if (won && won.toLowerCase() !== part.title.toLowerCase() && !g.auctions.includes(won)) g.auctions.push(won)
       g.qty += part.qty
       if (s.lot != null) g.lots.push(s.lot)
       groups.set(part.title, g)
@@ -618,6 +624,12 @@ function Items({ o, compact = false }: { o: Order; compact?: boolean }) {
           {g.buyNow && (
             <div className="small sub muted" data-testid="buy-now">
               {saleTypeLabel('buy_it_now')}
+            </div>
+          )}
+          {g.auctions.length > 0 && (
+            <div className={`small sub muted${compact ? ' item-title' : ''}`} data-testid="won-auction">
+              {g.auction ? 'Won' : 'Bought'}: {(compact ? g.auctions.slice(0, 1) : g.auctions).join(' · ')}
+              {compact && g.auctions.length > 1 && ` +${g.auctions.length - 1} more`}
             </div>
           )}
           {g.lots.length > 0 && <Lots lots={g.lots} max={compact ? ROW_LOTS : undefined} />}
@@ -1122,6 +1134,7 @@ function OrderProducts({ o, onChange }: { o: Order; onChange: (c: ProductChange)
               <li key={`${s.id}-${p?.rowId ?? 0}`} className="row-actions">
                 <span>
                   {lotText(s)} · <b>{p ? `${p.quantity} × ` : ''}{name}</b>
+                  {wonTitle(s) && <span className="muted small" data-testid="won-auction"> · won on {wonTitle(s)}</span>}
                 </span>
                 <button type="button" className="btn small" onClick={() => onChange({ sale: s, product: p })} aria-label={`Change ${name} of ${lotText(s)}`}>
                   Change the product
@@ -1215,6 +1228,11 @@ function PackingSlip({ o }: { o: Order }) {
                 <Ticks n={s.quantity} /> {s.sku ? `${s.sku.productName} ${s.sku.name}`.trim() : s.item}
                 {s.sku ? <code className="sku">{s.sku.code}</code> : !s.notOurs && <span className="badge warn">unmatched</span>}
                 {s.quantity > 1 && <span className="muted small"> × {s.quantity}</span>}
+                {s.sku && s.item && (
+                  <div className="muted small" data-testid="won-auction">
+                    {s.item}
+                  </div>
+                )}
               </td>
               <td>{s.giftCount ? `Gift ${s.giftCount}` : ''}</td>
               <td className="no-print">

@@ -103,6 +103,13 @@ test('a sale shows when it was won, in Central time, and opens what the winner s
   expect(screen.queryByTestId('sale-chat-1')).toBeNull()
 })
 
+test('a sale whose product was named still says which auction it was won on', async () => {
+  mount([sale({ item: '$1 BEAUTY PULLS #520' }), sale({ id: 2, buyer: 'kat.c', seq: 40 })])
+  expect(await screen.findByTestId('won-auction-1')).toHaveTextContent('Won: $1 BEAUTY PULLS #520')
+  // A product named just like its listing is not said twice.
+  expect(screen.queryByTestId('won-auction-2')).toBeNull()
+})
+
 test('Chat search asks the server once per pause in typing, and keeps the last results up meanwhile', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
