@@ -321,8 +321,10 @@ commands.
   from the Orders row menu or the order's own page (`ChangeProduct`).
 - **Offers** (`services/offers.py`). A win holds one product unless the host or a trusted
   moderator (`Organization.trusted_mods`, set in Settings) types an offer that names the
-  lot ("#45 bogo", "#45 is two for one"; the words are only in `rules.offer`), or a person
-  sets `Sale.products_allowed` on that one sale. The latest word on a lot stands, only for
+  lot ("#45 bogo", "#45 is two for one"; the words are only in `rules.offer`), its listing
+  title opens with one (`rules.title_offer`: "BOGO - Choose 1 & We Choose 1 For You", or a
+  bundle, "Bundle - Choose 2 #45", where the winner picks every product; "Red bundle #752"
+  is a lot type, one product), or a person sets `Sale.products_allowed` on that one sale. The latest word on a lot stands, only for
   its show. A viewer's line never sets an offer (`tests/test_offers.py`). The pick worker
   takes up to that many spots from the winner (`picks._final`, `add_extras` through
   `sale_items.add`); fewer than allowed is left for a person ("picked 1 of 2").

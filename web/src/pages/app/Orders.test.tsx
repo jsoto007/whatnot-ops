@@ -548,6 +548,30 @@ test('a paid win on a listing that is not one of ours, its question ignored, rea
   expect(within(zed).queryByRole('button', { name: 'Name the product' })).toBeNull()
 })
 
+test('a win whose product was named still says which auction it was won on', async () => {
+  const lipstick = { id: 8, code: 'LP-1', name: 'pink', productName: 'Made-up lipstick' }
+  const named = sale({ buyer: 'made_up_named', orderId: 12, sku: lipstick, status: 'paid', paidAt: '2026-11-08T03:14:00Z' })
+  mount(undefined, '/app/orders?view=pack', [order({ id: 12, buyer: 'made_up_named', status: 'paid', verified: true, sales: [named] })])
+  const row = await screen.findByTestId('order-made_up_named')
+  expect(row).toHaveTextContent('Made-up lipstick pink')
+  expect(within(row).getByTestId('won-auction')).toHaveTextContent('Won: $1 BEAUTY PULLS')
+  expect(row).toHaveTextContent('#520')
+})
+
+test('a product named like its listing is not said twice', async () => {
+  const named = sale({ buyer: 'made_up_same', orderId: 14, sku: RED, status: 'paid', paidAt: '2026-11-08T03:14:00Z' })
+  mount(undefined, '/app/orders?view=pack', [order({ id: 14, buyer: 'made_up_same', status: 'paid', verified: true, sales: [named] })])
+  const row = await screen.findByTestId('order-made_up_same')
+  expect(within(row).queryByTestId('won-auction')).toBeNull()
+})
+
+test('a win still waiting for its product shows the listing once, not as a won line too', async () => {
+  const waiting = sale({ buyer: 'made_up_waiting', orderId: 13 })
+  mount(undefined, '/app/orders', [order({ id: 13, buyer: 'made_up_waiting', sales: [waiting] })])
+  const row = await screen.findByTestId('order-made_up_waiting')
+  expect(within(row).queryByTestId('won-auction')).toBeNull()
+})
+
 test('a card declined and then paid on a retry is not a declined payment: the row shows no decline, the details say so once', async () => {
   // Made-up buyer. Whatnot's failed order closed the first sale; its paid retry made the second.
   const declined = sale({ id: 950, buyer: 'made_up_retry', orderId: 50, item: 'CHOOSE ANY PRODUCT YOU WANT #9', itemTitle: 'CHOOSE ANY PRODUCT YOU WANT', lot: 9, status: 'payment_failed', externalOrderId: 'WN-1', paidOnRetry: 951 })

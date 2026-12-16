@@ -476,6 +476,12 @@ function SalesTab({ sales, loading, showId, canReview }: { sales: Sale[]; loadin
                 <td title={s.rawText ?? ''}>
                   {s.sku ? `${s.sku.productName} ${s.sku.name}`.trim() : s.item}
                   {s.sku ? <code className="sku">{s.sku.code}</code> : <span className="badge warn">unmatched</span>}
+                  {/* A named win still says which listing it was won on. */}
+                  {s.sku && s.item && s.item.toLowerCase() !== `${s.sku.productName} ${s.sku.name}`.trim().toLowerCase() && (
+                    <div className="muted small" data-testid={`won-auction-${s.id}`}>
+                      {s.saleType === 'buy_it_now' ? 'Bought' : 'Won'}: {s.item}
+                    </div>
+                  )}
                   {canChange(s, canReview) && (
                     <div className="row-actions">
                       {/* One product: change it. Several ("two for one"): change each by name, as Orders does. */}
