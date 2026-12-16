@@ -132,25 +132,66 @@ _TITLE_OFFER = re.compile(
 )
 
 
+_NUM = r"[2-6]|two|three|four|five|six"
+# A bundle the title opens with: the winner picks every product of it, the second included
+# ("Bundle - Choose 2 #45", "Bundle deal: pick any 3", "Bundle of 2", "2 item bundle #8").
+# Only at the very start: "Red bundle #752" is a lot type, one product.
+_TITLE_BUNDLE = re.compile(
+    rf"^\s*(?:(?P<a>{_NUM})\s*-?\s*(?:items?|products?|pcs?|pieces?)?\s*-?\s*bundle\b"
+    rf"|bundle\b(?:\s+deal)?)"
+    r"[\s!:|/–—-]*"
+    rf"(?:(?:of|choose|pick)\s+(?:any\s+)?(?P<b>{_NUM})\b(?:\s*(?:items?|products?|pcs?|pieces?)\b)?)?"
+    r"[\s!:|/–—-]*",
+    re.I,
+)
+
+
+def _offer_opening(item: str) -> tuple[re.Match, int] | None:
+    """The offer a listing title opens with, and how many products it says."""
+    t = item or ""
+    m = _TITLE_OFFER.match(t)
+    if m:
+        word = (m["n"] or "").lower()
+        return m, (min(_COUNT.get(word) or int(word), OFFER_MAX) if word else 2)
+    m = _TITLE_BUNDLE.match(t)
+    if m:
+        word = (m["a"] or m["b"] or "").lower()
+        return m, (min(_COUNT.get(word) or int(word), OFFER_MAX) if word else 2)
+    return None
+
+
 def title_offer(item: str) -> int | None:
     """How many products a listing title says its win holds, when it opens with an offer
-    ("BOGO - Choose 1 & We Choose 1 For You" → 2, "3 for 1 …" → 3); None otherwise. A
-    listing title is the shop's own words on Whatnot, never a viewer's."""
-    m = _TITLE_OFFER.match(item or "")
-    if not m:
-        return None
-    word = (m["n"] or "").lower()
-    return min(_COUNT.get(word) or int(word), OFFER_MAX) if word else 2
+    ("BOGO - Choose 1 & We Choose 1 For You" → 2, "3 for 1 …" → 3, "Bundle - Choose 2" → 2);
+    None otherwise. A listing title is the shop's own words on Whatnot, never a viewer's."""
+    found = _offer_opening(item)
+    return found[1] if found else None
+
+
+# After an offer, "choose 2" / "pick any 3" also says the winner chooses.
+_PICK_N = re.compile(rf"^(?:choose|pick)\s+(?:any\s+)?(?:{_NUM})\b", re.I)
 
 
 def is_choice_title(item: str) -> bool:
     """A pick-your-own listing: the title itself says the winner chooses the product, after
     any offer it opens with ("BOGO - Choose 1 & We Choose 1 For You")."""
     t = (item or "").strip()
-    m = _TITLE_OFFER.match(t)
-    if m and m.end() < len(t):
-        t = t[m.end() :]
+    found = _offer_opening(t)
+    if found:
+        m = found[0]
+        rest = t[m.end() :].strip()
+        if m.re is _TITLE_BUNDLE:
+            # A bundle is the winner's pick of every product in it, unless a product is named
+            # after it ("Bundle - Red lipstick + gloss #4"): only a count or a lot number.
+            return not rest or bool(_LOT_ONLY_REST.match(rest) or _PICK_YOUR_OWN.match(rest))
+        if rest:
+            t = rest
+        return bool(_PICK_YOUR_OWN.match(t) or _PICK_N.match(t))
     return bool(_PICK_YOUR_OWN.match(t))
+
+
+# What may follow a bundle's count and still name no product: a lot number, punctuation.
+_LOT_ONLY_REST = re.compile(r"^(?:#\s?\d{1,6})?[\s!.]*$")
 
 
 def is_lot_title(item: str) -> bool:

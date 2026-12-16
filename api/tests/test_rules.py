@@ -114,6 +114,13 @@ def test_split_winner_lines_are_recognised_but_never_trusted():
         ("BOGO Red bundle #4", False),  # an offer, but a named product
         ("bogo", False),
         ("2 for 1.50 pick any", False),  # a price, not an offer
+        # a bundle: the winner picks every product of it, the second included
+        ("Bundle - Choose 2 #45", True),
+        ("BUNDLE #12", True),
+        ("Bundle deal: pick any 3", True),
+        ("2 item bundle #8", True),
+        ("Bundle - Red lipstick + gloss #4", False),  # products named
+        ("BOGO choose 2 #6", True),
     ],
 )
 def test_pick_your_own_titles(title, choice):
@@ -135,6 +142,16 @@ def test_pick_your_own_titles(title, choice):
         ("CHOOSE ANY PRODUCT YOU WANT #73", None),
         ("Red bundle #752 bogo", None),  # only an offer the title opens with
         ("bogota coffee #2", None),
+        # a bundle the title opens with: the winner picks the second product too
+        ("Bundle - Choose 2 #45", 2),
+        ("BUNDLE #12", 2),
+        ("Bundle deal: pick any 3", 3),
+        ("Bundle of 3 #7", 3),
+        ("2 item bundle #8", 2),
+        ("three piece bundle", 3),
+        ("Red bundle #752", None),  # a lot type, one product
+        ("Mega bundle #9", None),
+        ("bundles are back #3", None),
         ("", None),
     ],
 )
