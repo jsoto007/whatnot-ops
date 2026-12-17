@@ -1033,7 +1033,7 @@ export function OrderDetail() {
       <p>
         <Link to="/app/orders">← Orders</Link>
       </p>
-      <div className="product-head">
+      <div className="page-head plain-print">
         <h2>
           {o.buyer} · {o.showDate}
           <BuyerFlagChip name={o.buyer} />
@@ -1361,8 +1361,12 @@ export function PickList() {
       <p>
         <Link to={`/app/orders?view=pack&show=${showId}`}>← Orders</Link>
       </p>
-      <h2>Pick list</h2>
-      <p className="muted small">Quantities to pull for every paid item of this show that has not shipped, product by product.</p>
+      <div className="page-head plain-print">
+        <div>
+          <h2>Pick list</h2>
+          <div className="sub">Quantities to pull for every paid item of this show that has not shipped, product by product.</div>
+        </div>
+      </div>
       {q.data && (
         <table className="table" data-testid="pick-list">
           <thead>

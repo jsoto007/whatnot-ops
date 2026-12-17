@@ -11,10 +11,18 @@ export function Settings() {
   const { me, can } = useAuth()
   return (
     <section>
-      <h2>Settings</h2>
-      <p className="muted">{me?.organization.name}</p>
-      {can('settings.manage') && <HostUsername />}
-      {can('settings.manage') && <HowYouSell />}
+      <div className="page-head">
+        <div>
+          <h2>Settings</h2>
+          <div className="sub">{me?.organization.name}</div>
+        </div>
+      </div>
+      {can('settings.manage') && (
+        <div className="card">
+          <HostUsername />
+          <HowYouSell />
+        </div>
+      )}
 
       {can('whatnot.view') && <WhatnotConnection manage={can('whatnot.manage')} />}
 

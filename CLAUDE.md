@@ -12,8 +12,11 @@ commands.
   pydantic for request validation, pytest, ruff. Python 3.13
   (`.python-version`). Venv at `api/.venv`.
 - `web/`: React 19 + Vite 8 + TypeScript, React Router 7, TanStack Query 5,
-  plain CSS with `src/styles/tokens.css` as the only place for colours,
-  radii, spacing and motion. Vitest + Testing Library; Playwright against a
+  plain CSS. Before building or changing any screen, read
+  `docs/design-system/README.md` and follow it; shared colours, radii, spacing
+  and motion come from its `tokens.json` (generated into
+  `src/styles/ds-tokens.css`, never edited by hand). Add a missing piece to the
+  design system in the same change. Vitest + Testing Library; Playwright against a
   production build served by Flask (`make e2e`, installed Chrome locally).
   No Tailwind.
 - `extension/`: Chrome MV3 extension in TypeScript, bundled with esbuild

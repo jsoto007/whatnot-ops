@@ -96,6 +96,7 @@ jobs:
       - run: npm ci --prefix ../web
       # Both apps are installed now: THIRD_PARTY_LICENSES.txt must match what they ship.
       - run: node ../scripts/third-party-licenses.mjs --check
+      - run: python3 ../scripts/design_tokens.py --check
       - run: npm run test:full
       - uses: actions/upload-artifact@v4
         if: failure()
