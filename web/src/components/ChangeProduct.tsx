@@ -93,7 +93,7 @@ export function ChangeProduct({
         </>
       }
     >
-      <p style={{ margin: 0 }}>
+      <p className="flush">
         {gift ? (
           <>
             A gift is a product taken from stock and given free with <b>{now}</b>. The price the buyer paid does not change.
@@ -114,7 +114,7 @@ export function ChangeProduct({
       </div>
       <GiftToggle on={gift} onChange={setGift} disabled={busy} />
       {add && !gift && (
-        <label className="field" style={{ maxWidth: 140 }}>
+        <label className="field narrow">
           <span>How many</span>
           <input type="number" min={1} max={99} value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.min(99, Number(e.target.value) || 1)))} aria-label="How many" />
         </label>

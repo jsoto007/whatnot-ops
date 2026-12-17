@@ -55,12 +55,12 @@ export function MergeShows({ showId, label, onClose, onDone }: { showId: string;
       {p && (
         <div data-testid="show-merge-preview">
           {p.folded.length === 0 ? (
-            <p style={{ marginTop: 0 }}>
+            <p className="flush-top">
               {p.laptops.length > 0 ? 'Each of these shows was recorded by a laptop, so they stay apart.' : 'This show is already one show here.'}
             </p>
           ) : (
             <>
-              <p style={{ marginTop: 0 }}>
+              <p className="flush-top">
                 This is one show on Whatnot. Merging moves everything into the show the laptop recorded, and cannot be undone:
               </p>
               <ul className="small">

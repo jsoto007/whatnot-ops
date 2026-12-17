@@ -64,6 +64,8 @@ def render_css(tokens: dict, source: str, prefix: str) -> str:
                 f"  {p}type-{style['name']}: {style['fontWeight']} "
                 f"{style['fontSize']}/{style['lineHeight']} var({p}font-{family});"
             )
+            # The size alone, for a rule that keeps its own weight and line height.
+            out.append(f"  {p}type-{style['name']}-size: {style['fontSize']};")
     out.append("}")
     for theme in themes[1:]:
         changed = [

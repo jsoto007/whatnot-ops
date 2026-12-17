@@ -94,7 +94,7 @@ export function AddItem({ onClose, onDone }: { onClose: () => void; onDone: (msg
           e.preventDefault()
           void submit()
         }}
-        style={{ display: 'contents' }}
+        className="contents"
       >
         <label className="field">
           Item name

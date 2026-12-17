@@ -66,7 +66,7 @@ export function DeleteLaptopData({ showId, label, onClose, onDone }: { showId: s
       )}
       {p && !p.empty && (
         <div data-testid="laptop-data-preview">
-          <p style={{ marginTop: 0 }}>This deletes what the laptop recorded for this show, and cannot be undone:</p>
+          <p className="flush-top">This deletes what the laptop recorded for this show, and cannot be undone:</p>
           <ul className="small">
             <li>{plural(p.messages, 'chat line', 'chat lines')} and what the app read from them</li>
             <li>

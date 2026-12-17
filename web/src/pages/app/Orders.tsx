@@ -177,7 +177,7 @@ export function Orders() {
         </div>
       </div>
       <div className="toolbar">
-        <div className="tabs" role="tablist" style={{ marginBottom: 0, borderBottom: 0 }}>
+        <div className="tabs in-toolbar" role="tablist">
           {TABS.map((t) => {
             const n = total(t)
             return (
@@ -1125,7 +1125,7 @@ function OrderProducts({ o, onChange }: { o: Order; onChange: (c: ProductChange)
   return (
     <div className="card no-print" data-testid="order-products">
       <b>Products on this order</b>
-      <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0', display: 'grid', gap: 6 }}>
+      <ul className="plain-list">
         {sales.map((s) =>
           (s.products && s.products.length > 0 ? s.products : [undefined]).map((p) => {
             const sku = p?.sku ?? s.sku!
