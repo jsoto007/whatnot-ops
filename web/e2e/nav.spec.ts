@@ -16,25 +16,29 @@ async function signup(page: Page) {
   await expect(page).toHaveURL(/\/app$/)
 }
 
-test('desktop: the sidebar starts as icons, opens, and remembers the choice after a reload', async ({ page }) => {
+test('desktop: the sidebar is icons only and opens over the page while the pointer is on it', async ({ page }) => {
   await signup(page)
   const orders = page.getByRole('link', { name: 'Orders' })
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
+  const width = () => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)
+  const contentLeft = () => page.locator('main.content').evaluate((el) => el.getBoundingClientRect().left)
+  await page.mouse.move(900, 400)
   await expect(orders).toBeVisible()
   await expect(orders.locator('.label')).toBeHidden()
-  await expect(orders).toHaveAttribute('title', 'Orders')
-  // the grid track animates for 380 ms
-  await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(80)
-  await page.getByTestId('collapse-sidebar').click()
-  await expect(page.locator('.app')).not.toHaveClass(/collapsed/)
+  await expect.poll(width).toBeLessThan(80)
+  const left = await contentLeft()
+  await page.locator('.sidebar').hover()
   await expect(orders.locator('.label')).toBeVisible()
-  await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(200)
-  await page.reload()
-  await expect(page.locator('.app')).not.toHaveClass(/collapsed/)
-  await page.getByTestId('collapse-sidebar').click()
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
-  await page.reload()
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
+  // the width animates for 380 ms after a short wait
+  await expect.poll(width).toBeGreaterThan(200)
+  // It opens over the page: the page does not move.
+  expect(await contentLeft()).toBe(left)
+  await page.mouse.move(900, 400)
+  await expect.poll(width).toBeLessThan(80)
+  await expect(orders.locator('.label')).toBeHidden()
+  // The keyboard opens it too.
+  await page.locator('main.content').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Shift+Tab')
+  await expect.poll(width).toBeGreaterThan(200)
 })
 
 test('phone: top bar, drawer navigation, and no page wider than the screen', async ({ page }) => {

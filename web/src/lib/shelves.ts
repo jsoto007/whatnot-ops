@@ -218,3 +218,14 @@ export function stockWords(available: number): string {
   if (available > 0) return `${available} in stock`
   return available === 0 ? 'None in stock' : `${-available} short`
 }
+
+// The shelf spot codes a chat line names ("I pick A24", "b4 please"): a letter and 1 to 3 digits,
+// standing alone. The same shape the server reads (`shelves._IN_CHAT`).
+const SPOT_IN_CHAT = /(?<![A-Za-z0-9])[A-Za-z][0-9]{1,3}(?![A-Za-z0-9])/g
+
+/** A chat line that picks a product: it names exactly one shelf spot. Only for showing it in light
+ *  green on every chat view; it names, holds or moves nothing (chat is typed by anyone watching). */
+export function picksASpot(text: string): boolean {
+  const found = new Set((text.match(SPOT_IN_CHAT) ?? []).map((c) => c.toUpperCase()))
+  return found.size === 1
+}

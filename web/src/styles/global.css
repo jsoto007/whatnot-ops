@@ -97,9 +97,9 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 .btn.tinted { background: var(--btn-tint); color: var(--btn-tint-ink); }
 .btn.tinted:hover { background: var(--btn-tint-hover); color: var(--btn-tint-ink); filter: none; }
 /* Press: every control settles in and dims while held; never larger, so it cannot cover its neighbour. */
-:is(.btn, .icon-btn, .chip-btn, .tabs button, .seg button, .live-open, .disclose, .chips.filter .chip, .chip button, .gift-toggle, .sidebar nav a, .collapse-btn, .stepper button, .qty-step .step, .search-clear, .dir-toggle button):active:not(:disabled) { transform: scale(var(--press-scale)); filter: brightness(var(--press-dim)); }
+:is(.btn, .icon-btn, .chip-btn, .tabs button, .seg button, .live-open, .disclose, .chips.filter .chip, .chip button, .gift-toggle, .sidebar nav a, .stepper button, .qty-step .step, .search-clear, .dir-toggle button):active:not(:disabled) { transform: scale(var(--press-scale)); filter: brightness(var(--press-dim)); }
 @media (prefers-reduced-motion: reduce) {
-  :is(.btn, .icon-btn, .chip-btn, .tabs button, .seg button, .live-open, .disclose, .chips.filter .chip, .chip button, .gift-toggle, .sidebar nav a, .collapse-btn, .stepper button, .qty-step .step, .search-clear, .dir-toggle button):active:not(:disabled) { transform: none; }
+  :is(.btn, .icon-btn, .chip-btn, .tabs button, .seg button, .live-open, .disclose, .chips.filter .chip, .chip button, .gift-toggle, .sidebar nav a, .stepper button, .qty-step .step, .search-clear, .dir-toggle button):active:not(:disabled) { transform: none; }
 }
 .form-error { color: var(--red-ink); font-size: var(--type-secondary-size); font-weight: 500; margin: var(--space-2) 0; }
 .inline-form { display: flex; gap: var(--space-3); align-items: end; flex-wrap: wrap; margin: var(--space-3) 0; }
@@ -116,15 +116,20 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 
 /* ---------- app shell ---------- */
 .app {
-  display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); gap: var(--space-4); padding: var(--space-4); min-height: 100vh;
-  transition: grid-template-columns var(--motion-slide);
+  display: grid; grid-template-columns: var(--sidebar-w-compact) minmax(0, 1fr); gap: var(--space-4); padding: var(--space-4); min-height: 100vh;
 }
-.app.collapsed { grid-template-columns: var(--sidebar-w-compact) minmax(0, 1fr); }
 .topbar { display: none; }
 .scrim { display: none; }
 .sidebar {
   border-radius: var(--radius-xl); display: flex; flex-direction: column; padding: 14px; gap: 14px;
   position: sticky; top: 16px; height: calc(100vh - 32px); overflow: hidden auto; min-width: 0; scrollbar-width: none;
+  /* Icons only; the pointer on it (or the keyboard in it) opens it over the page, the page never moves. */
+  width: var(--sidebar-w-compact); z-index: 25;
+  transition: width var(--motion-slide), background var(--motion), box-shadow var(--motion);
+}
+.sidebar:is(:hover, :has(:focus-visible)) {
+  width: var(--sidebar-w); background: var(--glass-strong); box-shadow: var(--glass-shadow-lift);
+  transition-delay: var(--sidebar-open-delay);
 }
 .sidebar .brand { display: flex; align-items: center; gap: 10px; padding: var(--space-1) 2px; min-height: 48px; transition: gap var(--motion-slide); }
 .mark {
@@ -158,8 +163,6 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 .nav-dot.count { background: var(--accent); }
 .nav-badge { margin-left: auto; font-size: var(--type-micro-size); font-weight: 600; border-radius: var(--pill); padding: 2px var(--space-2); min-width: 22px; text-align: center; color: var(--text); background: var(--fill-strong); }
 .nav-badge.live { background: var(--red-ink); color: var(--on-accent); }
-.app.collapsed .nav-badge { display: none; }
-.app.collapsed .nav-dot { display: block; }
 .sidebar nav a:hover { background: var(--glass-hover); color: var(--text); }
 .sidebar nav a.active { background: var(--glass-strong); color: var(--accent); box-shadow: var(--shadow-raised); }
 .sidebar .me {
@@ -179,23 +182,21 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 }
 .icon-btn:hover { background: var(--fill); color: var(--text); }
 .sidebar .me .icon-btn { margin-left: auto; }
-.collapse-btn {
-  display: flex; align-items: center; gap: 10px; align-self: flex-start; min-height: 44px; padding: 0 14px 0 var(--space-3);
-  border: 1px solid var(--glass-edge); background: var(--glass-hover); color: var(--text-muted); border-radius: var(--radius-button);
-  cursor: pointer; font: 500 var(--type-caption-size) var(--font-family); transition: gap var(--motion-slide), padding var(--motion-slide), var(--motion-press);
-}
-.collapse-btn:hover { background: var(--glass-strong); color: var(--text); }
-.collapse-btn svg { transform: rotate(180deg); transition: transform var(--motion-slide); }
 .drawer-close { display: none; margin-left: auto; }
 
-/* compact: icons only; labels fade and slide away, tooltips come from title */
-.app.collapsed .sidebar .label { opacity: 0; max-width: 0; }
-.app.collapsed .nav-group { opacity: 0; max-height: 0; margin-bottom: 0; }
-.app.collapsed .sidebar .brand, .app.collapsed .sidebar nav a { gap: 0; }
-.app.collapsed .sidebar .me { flex-direction: column; gap: var(--space-1); }
-.app.collapsed .sidebar .me .icon-btn { margin-left: 0; }
-.app.collapsed .collapse-btn { gap: 0; padding: 0 var(--space-3); }
-.app.collapsed .collapse-btn svg { transform: none; }
+/* compact (a computer, the pointer elsewhere): icons only; labels fade and slide away, a dot
+   stands for a badge. Phones keep the full drawer. */
+@media (min-width: 901px) {
+  .sidebar:not(:hover, :has(:focus-visible)) {
+    & .label { opacity: 0; max-width: 0; }
+    & .nav-group { opacity: 0; max-height: 0; margin-bottom: 0; }
+    & .brand, & nav a { gap: 0; }
+    & .me { flex-direction: column; gap: var(--space-1); }
+    & .me .icon-btn { margin-left: 0; }
+    & .nav-badge { display: none; }
+    & .nav-dot { display: block; }
+  }
+}
 
 .main-col { display: flex; flex-direction: column; min-width: 0; }
 .content { flex: 1 0 auto; padding: 0 0 var(--space-8); max-width: var(--content-max); width: 100%; min-width: 0; }
@@ -221,25 +222,18 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 
 /* phones and small tablets: top bar + slide-in drawer */
 @media (max-width: 900px) {
-  .app, .app.collapsed { grid-template-columns: 1fr; grid-template-rows: auto 1fr; padding: var(--space-3); gap: var(--space-3); }
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; padding: var(--space-3); gap: var(--space-3); }
   .topbar { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; position: sticky; top: 12px; z-index: 20; min-height: 56px; border-radius: var(--pill); }
   .topbar .mark { width: 36px; height: 36px; }
   .topbar-title { font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); z-index: 30; }
-  .sidebar, .app.collapsed .sidebar {
+  .sidebar, .sidebar:is(:hover, :has(:focus-visible)) {
     position: fixed; top: 12px; left: 12px; bottom: 12px; width: min(84vw, 300px); z-index: 40; height: auto;
-    transform: translateX(calc(-100% - 24px)); transition: transform var(--motion-slide);
+    transform: translateX(calc(-100% - 24px)); transition: transform var(--motion-slide); transition-delay: 0s;
     background: var(--glass-strong); box-shadow: var(--glass-shadow-lift);
   }
-  .sidebar.open, .app.collapsed .sidebar.open { transform: translateX(0); }
-  .app.collapsed .sidebar .label { opacity: 1; max-width: 200px; }
-  .app.collapsed .nav-group { opacity: 1; max-height: 20px; margin-bottom: var(--space-1); }
-  .app.collapsed .sidebar .brand, .app.collapsed .sidebar nav a { gap: var(--space-3); }
-  .app.collapsed .sidebar .me { flex-direction: row; }
-  .app.collapsed .nav-badge { display: inline-block; }
-  .app.collapsed .nav-dot { display: none; }
+  .sidebar.open { transform: translateX(0); }
   .drawer-close { display: grid; }
-  .collapse-btn { display: none; }
   body.drawer-open { overflow: hidden; }
   .page-head { border-radius: var(--radius-l); padding: 14px var(--space-4); }
   /* A banner's buttons take their own row, and a long label wraps inside its button: the licence
@@ -432,9 +426,7 @@ tr.short td { background: var(--tint-red-faint); }
   /* `.banner`: the licence, Whatnot-connection and Orders prompts are for the screen; on the
      pick list they would push the first slip onto a Letter page ahead of the labels. */
   .sidebar, .topbar, .toolbar, .btn, .app-header, .site-footer, .legal-back, .tabs, .no-print, .banner, .page-head .head-actions { display: none !important; }
-  /* Both selectors: `.app.collapsed` (the default) outranks `.app`, and would keep the 76px sidebar
-     column on landscape paper and the phone padding on portrait. */
-  .app, .app.collapsed { grid-template-columns: 1fr; padding: 0; } .content { padding: 0; max-width: none; }
+  .app { grid-template-columns: 1fr; padding: 0; } .content { padding: 0; max-width: none; }
   .card, .page-head, .table { background: #fff; box-shadow: none; border-color: #ccc; -webkit-backdrop-filter: none; backdrop-filter: none; }
   /* An order's and the pick list's titles print bare, as they did. */
   .page-head.plain-print { border: 0; padding: 0; min-height: 0; }

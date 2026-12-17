@@ -193,7 +193,33 @@ test('the line where a winner picked a product is marked in soft green, and the 
   expect(picked).toHaveClass('chat-line', 'picked')
   expect(picked).toHaveTextContent('b4 please')
   expect(screen.getByText('A2 or B4').closest('.chat-line')).not.toHaveClass('picked')
-  expect(screen.getByTestId('picked-key')).toHaveTextContent('a winner picked a product')
+  expect(screen.getByTestId('picked-key')).toHaveTextContent('a buyer picked a shelf spot')
+})
+
+test('"I pick A24" is light green even with no shelves laid out; the platform and two spots are not', async () => {
+  const line = (id: number, username: string, body: string): ChatMessage => ({ id, seq: id, username, body, rawText: `${username} ${body}`, capturedAt: '2026-10-25T01:38:05Z' })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/messages/picks')) return new Response(JSON.stringify({ messageIds: [] }), { status: 200 })
+      if (url.includes('/messages')) return new Response(JSON.stringify({ total: 3, messages: [line(21, 'kat.c', 'I pick A24'), line(22, '', 'kat.c won A24'), line(23, 'lani808', 'A2 or B4')] }), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter initialEntries={['/app/shows/3?tab=messages']}>
+          <Routes>
+            <Route path="/app/shows/:id" element={<ShowDetail />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByTestId('picked-21')).toHaveClass('chat-line', 'picked')
+  expect(screen.getByText('kat.c won A24').closest('.chat-line')).not.toHaveClass('picked')
+  expect(screen.getByText('A2 or B4').closest('.chat-line')).not.toHaveClass('picked')
 })
 
 test('every line of a long show can be read: the next page loads on request, the newest last', async () => {

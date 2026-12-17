@@ -17,6 +17,7 @@ import { Reconcile } from './Reconcile'
 import { WhatnotRecap } from './WhatnotNumbers'
 import { WhatnotOrders } from './WhatnotOrders'
 import { invalidateSales, invalidateShow } from '../../lib/invalidate'
+import { picksASpot } from '../../lib/shelves'
 
 const KIND_LABEL: Record<string, string> = { sale: 'Sale', claim: 'Claim', gift: 'Gift', cancel: 'Cancel', payment_failed: 'Payment failed', no_pick: 'No winner', listing: 'Listing', chatter: 'Chatter' }
 const TABS = ['sales', 'walkaways', 'payments', 'events', 'messages', 'analytics'] as const
@@ -558,7 +559,7 @@ function ChatLines({ lines }: { lines: SaleChatLine[] }) {
   return (
     <div className="chat small">
       {lines.map((c) => (
-        <div className={'chat-line' + (c.role === 'buyer' ? ' hit' : '')} key={`${c.capturedAt}-${c.seq}`}>
+        <div className={'chat-line' + (c.role === 'buyer' ? ' hit' : '') + (c.role !== 'host' && c.role !== 'platform' && picksASpot(c.body) ? ' picked' : '')} key={`${c.capturedAt}-${c.seq}`}>
           <span className="t">{fmtShopTime(c.capturedAt)}</span>
           <span className="u">
             {c.username || 'platform'} <span className="muted small">· {ROLE_LABEL[c.role]}</span>
@@ -752,7 +753,13 @@ function MessagesTab({ showId }: { showId: string }) {
     queryKey: ['message-picks', showId],
     queryFn: () => apiGet<{ messageIds: number[] }>(`/api/shows/${showId}/messages/picks`),
   })
-  const picked = useMemo(() => new Set(picks.data?.messageIds ?? []), [picks.data])
+  // The server's picks (a spot laid out with a product), and any viewer's line naming one spot
+  // ("I pick A24"): both in light green.
+  const picked = useMemo(() => {
+    const ids = new Set(picks.data?.messageIds ?? [])
+    for (const m of msgs?.messages ?? []) if (m.username && picksASpot(m.body)) ids.add(m.id)
+    return ids
+  }, [picks.data, msgs])
   return (
     <>
       <div className="toolbar">
@@ -760,14 +767,14 @@ function MessagesTab({ showId }: { showId: string }) {
         <span className="muted">{msgs ? `${msgs.total} message${msgs.total === 1 ? '' : 's'}` : ''}</span>
         {picked.size > 0 && (
           <span className="muted small" data-testid="picked-key">
-            <span className="picked-swatch" aria-hidden="true" /> a winner picked a product
+            <span className="picked-swatch" aria-hidden="true" /> a buyer picked a shelf spot
           </span>
         )}
       </div>
       {msgs && (
         <div className="chat">
           {msgs.messages.map((m) => (
-            <div className={'chat-line' + (picked.has(m.id) ? ' picked' : '')} key={m.id} data-testid={picked.has(m.id) ? `picked-${m.id}` : undefined} title={picked.has(m.id) ? 'The winner picked a product here' : undefined}>
+            <div className={'chat-line' + (picked.has(m.id) ? ' picked' : '')} key={m.id} data-testid={picked.has(m.id) ? `picked-${m.id}` : undefined} title={picked.has(m.id) ? 'A buyer picked a shelf spot here' : undefined}>
               <span className="t">{fmtShopClock(m.capturedAt)}</span>
               <span className="u">{m.username || <span className="muted">platform</span>}</span>
               <span>{m.body}</span>

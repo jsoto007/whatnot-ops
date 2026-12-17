@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
@@ -11,22 +11,10 @@ import { roleLabel } from '../../lib/labels'
 import { UpdateBanner } from './settings/UpdateExtension'
 import { WhatnotBanner } from './settings/WhatnotConnection'
 
-const STORAGE_KEY = 'wn.sidebar'
-
-/** Icons only until someone opens it; their choice is remembered. */
-function readCollapsed(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY) !== 'expanded'
-  } catch {
-    return true
-  }
-}
-
 export function AppLayout() {
   const { me, can, logout } = useAuth()
   const nav = useNavigate()
   const loc = useLocation()
-  const [collapsed, setCollapsed] = useState(readCollapsed)
   const [open, setOpen] = useState(false)
   const countsQ = useQuery({
     queryKey: ['nav-counts'],
@@ -49,17 +37,6 @@ export function AppLayout() {
     return null
   }
 
-  const toggleCollapsed = useCallback(() => {
-    setCollapsed((c) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, c ? 'expanded' : 'collapsed')
-      } catch {
-        /* private mode */
-      }
-      return !c
-    })
-  }, [])
-
   // The drawer closes on navigation and on Escape; the page does not scroll behind it.
   useEffect(() => setOpen(false), [loc.pathname])
   useEffect(() => {
@@ -77,8 +54,10 @@ export function AppLayout() {
     .slice(0, 2)
     .toUpperCase()
 
+  // On a computer the sidebar is icons only and opens over the page while the pointer is on it
+  // (or the keyboard is in it); on a phone it is the drawer.
   return (
-    <div className={'app' + (collapsed ? ' collapsed' : '')}>
+    <div className="app">
       <header className="topbar">
         <button className="icon-btn" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)} data-testid="open-menu">
           <Icon name="menu" size={22} />
@@ -115,7 +94,7 @@ export function AppLayout() {
                 {items.map((s) => {
                   const b = badge(s.to)
                   return (
-                    <NavLink key={s.to} to={s.to} end={s.end} title={collapsed ? s.label : undefined} className={({ isActive }) => (isActive ? 'active' : '')}>
+                    <NavLink key={s.to} to={s.to} end={s.end} className={({ isActive }) => (isActive ? 'active' : '')}>
                       <span className="nav-ico">
                         <Icon name={s.icon} />
                         {b && <span className={'nav-dot ' + b.tone} aria-hidden />}
@@ -149,10 +128,6 @@ export function AppLayout() {
             <Icon name="logout" />
           </button>
         </div>
-        <button className="collapse-btn" onClick={toggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} data-testid="collapse-sidebar">
-          <Icon name="chevron" size={16} />
-          <span className="label">Collapse</span>
-        </button>
       </aside>
       <div className="main-col">
         <main className="content">

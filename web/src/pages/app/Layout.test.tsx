@@ -52,18 +52,13 @@ test('shows every section the user may see, grouped, with icons', () => {
   expect(screen.getByRole('link', { name: 'Shelves' })).toHaveAttribute('href', '/app/shelves')
 })
 
-test('starts compact, with tooltips, and the toggle opens it and is remembered', () => {
+test('the sidebar is icons only and opens over the page on hover: no toggle, nothing saved', () => {
   const { container } = mount()
-  expect(container.querySelector('.app')).toHaveClass('collapsed')
-  expect(screen.getByRole('link', { name: 'Orders' })).toHaveAttribute('title', 'Orders')
-  expect(screen.getByTestId('collapse-sidebar')).toHaveAttribute('aria-expanded', 'false')
-  fireEvent.click(screen.getByTestId('collapse-sidebar'))
   expect(container.querySelector('.app')).not.toHaveClass('collapsed')
-  expect(localStorage.getItem('wn.sidebar')).toBe('expanded')
+  expect(screen.queryByTestId('collapse-sidebar')).toBeNull()
+  // The label is the link's name (shown on hover), not a tooltip on top of it.
   expect(screen.getByRole('link', { name: 'Orders' })).not.toHaveAttribute('title')
-  fireEvent.click(screen.getByTestId('collapse-sidebar'))
-  expect(container.querySelector('.app')).toHaveClass('collapsed')
-  expect(localStorage.getItem('wn.sidebar')).toBe('collapsed')
+  expect(localStorage.getItem('wn.sidebar')).toBeNull()
 })
 
 test('the footer sits under the page, outside main, as its own landmark', () => {
@@ -74,12 +69,6 @@ test('the footer sits under the page, outside main, as its own landmark', () => 
   expect(container.querySelector('.main-col > main.content + footer.site-footer')).toBe(footer)
   // The sidebar's own links are untouched: the footer adds none to the Sections nav.
   expect(screen.getByRole('navigation', { name: 'Sections' }).querySelectorAll('a').length).toBe(10)
-})
-
-test('starts open when that was saved', () => {
-  localStorage.setItem('wn.sidebar', 'expanded')
-  const { container } = mount()
-  expect(container.querySelector('.app')).not.toHaveClass('collapsed')
 })
 
 test('mobile drawer opens from the top bar and closes after navigating or on Escape', () => {
