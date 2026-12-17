@@ -7,6 +7,7 @@ Read this before building or changing any screen. Values live in [tokens.json](t
 The web app (`web/`), which is the only platform this covers. Light only.
 
 - **The owner's taste (2026-12-16):** modern and inviting, Apple's look, liquid glass but not too much of it. He picked "Frosted": cards stay see-through over a calm background, with visible field edges. He allowed an app-wide restyle for this system.
+- **No pill buttons (Soto, 2026-12-17):** buttons are rectangles with slightly rounded corners (`--radius-button`, 10px), never capsules. Capsules are kept for things that are not pressed: status pills, badges, bars, the toast and the page head.
 - **Left alone on purpose:** order slips and print styles (the shop's own sheet), the Shelves board (`styles/shelves.css`, the night blueprint), and the Chrome extension panel.
 
 ## Before you build a screen
@@ -30,7 +31,7 @@ The web app (`web/`), which is the only platform this covers. Light only.
 
 ## Using the tokens
 
-`python3 scripts/design_tokens.py` writes `web/src/styles/ds-tokens.css` (`--<name>`), imported by `tokens.css`. `make lint` and CI run it with `--check`. Values built from other tokens (`--font`, `--btn-tint`, `--capsule-lg`, `--motion-slide`, `--motion-press`), media overrides and one-page tokens (slips, giveaway, shelves) stay hand-written in `tokens.css`.
+`python3 scripts/design_tokens.py` writes `web/src/styles/ds-tokens.css` (`--<name>`, and `--type-<style>-size` for each type style), imported by `tokens.css`. `make lint` and CI run it with `--check`. Values built from other tokens (`--font`, `--btn-tint`, `--capsule-lg`, `--motion-slide`, `--motion-press`), media overrides and one-page tokens (slips, giveaway, shelves) stay hand-written in `tokens.css`.
 
 ## Colour
 
@@ -58,9 +59,12 @@ Sidebar 248px or 76px (icons), content up to 1440px, 16px between cards. At 900p
 
 | Corner | Token |
 | --- | --- |
-| Buttons, pills, tabs, search | `--pill` |
-| Menu items, small inputs | `--radius-s` |
-| Fields | `--radius-field` |
+| Buttons, icon buttons, tab and segment tracks, filter chips, steppers | `--radius-button` |
+| The selected piece inside a tab or segment track | `--radius-button-inner` |
+| Status pills, badges, bars, toast | `--pill` |
+| Menu items, small inputs, chat rows | `--radius-s` |
+| Logo square, icon tiles | `--radius-icon` |
+| Fields, selects, search | `--radius-field` |
 | Menus, inset rows | `--radius-m` |
 | Cards, tiles, tables | `--radius-l` |
 | Dialogs, live band | `--radius-xl` |
@@ -83,11 +87,11 @@ Heights: 44px regular, 34px `.small`, 48px `.block`. Labels are verb first, sent
 
 ## Icons
 
-`components/Icon.tsx`, 24px grid, round outline strokes. One idea, one icon; add new ones there. Do not use SF Symbols on the web. An icon that can be pressed sits in a round grey button; an information icon does not.
+`components/Icon.tsx`, 24px grid, round outline strokes. One idea, one icon; add new ones there. Do not use SF Symbols on the web. An icon that can be pressed sits in a grey `--radius-button` square; an information icon does not.
 
 ## Text fields and choices
 
-Label above (`.field`). White inside (`--field-bg`), edge `--control-edge`, 44px, `--radius-field`. Focus: accent edge and a 4px `--accent-ring` halo. Errors are a sentence under the field (`.form-error`). Search is a capsule (`.search`). Two to four views use `.tabs` or `.seg`: grey track, white selected piece.
+Label above (`.field`). White inside (`--field-bg`), edge `--control-edge`, 44px, `--radius-field`. Focus: accent edge and a 4px `--accent-ring` halo. Errors are a sentence under the field (`.form-error`). Search (`.search`) and selects are fields: `--radius-field`. Two to four views use `.tabs` or `.seg`: grey track, white selected piece.
 
 ## Pop-ups
 
@@ -116,8 +120,12 @@ Flex and grid children that hold names get `min-width: 0`. On the Orders list, u
 
 Contrast as above; a visible 2px focus outline; icon buttons have labels; real buttons and links; reduced motion and reduced transparency are respected.
 
+## Status colours and fills
+
+Every colour on a screen is a token; `global.css` types none outside the order slips and print rules (left alone on purpose). Icon tiles (`.tone-*`) use `--orange` with dark ink, `--accent`, `--text-faint` and `--red-ink`, so every icon is at least 3 to 1. Initials circles in ranked lists take `--avatar-1` to `--avatar-5` in turn (white initials, at least 4.9 to 1). Sizes use the `--type-<style>-size` variables and gaps, paddings and margins on the 4/8/12/16/24/32 steps use `--space-*`; values between the steps (6, 10, 14, 18, 20px) are still typed.
+
 ## Not yet moved onto this system
 
-- `global.css` still has typed values: `#fff` selected tabs, `.tone-*` icon colours, `.avatar` colours, the status-bar and chart hexes, and many one-off sizes and radii. Move them when you touch them.
-- Type styles are defined as tokens, but existing rules still set their own sizes.
-- White icons on amber (`.tone-amber`, `.banner-icon`) are below 3 to 1; the words beside them carry the meaning.
+- Some rules still set their own weight and line height beside a `--type-*-size`; move a rule to the whole `font: var(--type-…)` style when you restyle it.
+- Spacing values off the 4/8/12/16/24/32 steps (6, 10, 14, 18, 20px) are still typed.
+- Pages use no inline styles except bar widths, which are data. Use the helpers at the end of `global.css` (`.flush`, `.flush-top`, `.gap-below`, `.plain-list`, `.contents`, `.field.narrow`) instead of a `style` prop.

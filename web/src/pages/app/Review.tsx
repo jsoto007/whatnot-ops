@@ -187,7 +187,7 @@ function ShowQueue({ group, elsewhere, hidden, skus, onDone }: { group: ShowGrou
         </p>
       )}
       {items.length > 0 && (
-        <div className="chips filter" role="group" aria-label="Filter by reason" style={{ marginBottom: 'var(--space-3)' }}>
+        <div className="chips filter gap-below" role="group" aria-label="Filter by reason">
           <button className={'chip' + (reason === '' ? ' on' : '')} onClick={() => setReason('')}>
             All <span className="chip-n">{items.length}</span>
           </button>

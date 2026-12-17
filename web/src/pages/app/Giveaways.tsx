@@ -165,7 +165,7 @@ export function NameGiveaway({ giveaway: g, onClose, onDone }: { giveaway: Givea
         </>
       }
     >
-      <p style={{ margin: 0 }}>
+      <p className="flush">
         {g.product ? (
           <>
             Now: <b>{nameOf(g.product)}</b>. It goes back in stock and the new one leaves it.

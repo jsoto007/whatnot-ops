@@ -105,5 +105,6 @@
   :root {
     --glass: #ffffff; --glass-chrome: #ffffff; --glass-strong: #ffffff; --glass-solid: #ffffff; --glass-inset: #f4f5f9;
     --glass-blur: none;
+    --table-head: #f6f7fb; --toast: #1c1c24;
   }
 }
