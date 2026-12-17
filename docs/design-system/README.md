@@ -46,7 +46,7 @@ Each token's use is written beside it in `tokens.json`. Text is `--text`, `--tex
 | Menus, suggestion lists | `--glass-solid` | `--glass-blur` | `--glass-shadow-lift` |
 | Inside any of the above | `--glass-inset` or none | none | none |
 
-The page behind is `--bg` with `--bg-wash`. Under "reduce transparency" every surface turns solid (in `tokens.css`).
+The page behind is `--bg` with `--bg-wash`. Under "reduce transparency" surfaces turn solid and blurs are off (`tokens.css` and the end of `global.css`); only the dimming behind dialogs stays.
 
 ## Type
 
@@ -79,7 +79,7 @@ Sidebar 248px or 76px (icons), content up to 1440px, 16px between cards. At 900p
 | Link | Goes somewhere or reveals more, inside a sentence | `button.link`, `.linkish` |
 | Icon | A familiar action with an `aria-label` | `.icon-btn` (44px), `.icon-btn.sm` (34px) |
 
-Heights: 44px regular, 34px `.small`, 48px `.block`. Labels are verb first, sentence case. Every control settles to 97% and dims while pressed (none under reduced motion). A button that saves is disabled while busy, and then the screen shows the result.
+Heights: 44px regular, 34px `.small`, 48px `.block`. Labels are verb first, sentence case. Every button-like control (buttons, icon buttons, chips, tabs, steppers, sidebar items) settles to 97% and dims while pressed (no movement under reduced motion); text links do not. A new one joins the shared `:active` list in `global.css` and lists `--motion-press` in its transition. A button that saves is disabled while busy, and then the screen shows the result.
 
 ## Icons
 
