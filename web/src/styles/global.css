@@ -127,7 +127,7 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
   width: var(--sidebar-w-compact); z-index: 25;
   transition: width var(--motion-slide), background var(--motion), box-shadow var(--motion);
 }
-.sidebar:is(:hover, :has(:focus-visible)) {
+.sidebar:is(:hover, :has(:focus-visible)):not(.rest) {
   width: var(--sidebar-w); background: var(--glass-strong); box-shadow: var(--glass-shadow-lift);
   transition-delay: var(--sidebar-open-delay);
 }
@@ -187,7 +187,7 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
 /* compact (a computer, the pointer elsewhere): icons only; labels fade and slide away, a dot
    stands for a badge. Phones keep the full drawer. */
 @media (min-width: 901px) {
-  .sidebar:not(:hover, :has(:focus-visible)) {
+  .sidebar:is(.rest, :not(:hover, :has(:focus-visible))) {
     & .label { opacity: 0; max-width: 0; }
     & .nav-group { opacity: 0; max-height: 0; margin-bottom: 0; }
     & .brand, & nav a { gap: 0; }
@@ -227,7 +227,7 @@ code { font: var(--type-micro-size)/1.4 var(--font-mono); background: var(--fill
   .topbar .mark { width: 36px; height: 36px; }
   .topbar-title { font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); z-index: 30; }
-  .sidebar, .sidebar:is(:hover, :has(:focus-visible)) {
+  .sidebar, .sidebar:is(:hover, :has(:focus-visible)):not(.rest) {
     position: fixed; top: 12px; left: 12px; bottom: 12px; width: min(84vw, 300px); z-index: 40; height: auto;
     transform: translateX(calc(-100% - 24px)); transition: transform var(--motion-slide); transition-delay: 0s;
     background: var(--glass-strong); box-shadow: var(--glass-shadow-lift);

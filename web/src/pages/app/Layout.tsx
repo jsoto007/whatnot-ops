@@ -11,11 +11,24 @@ import { roleLabel } from '../../lib/labels'
 import { UpdateBanner } from './settings/UpdateExtension'
 import { WhatnotBanner } from './settings/WhatnotConnection'
 
+/** Focus the keyboard moved (Tab), not a press: a press must not open the sidebar under the
+ *  pointer between button down and up, or the click lands on what moved there. */
+function keyboardFocus(el: Element): boolean {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return false
+  }
+}
+
 export function AppLayout() {
   const { me, can, logout } = useAuth()
   const nav = useNavigate()
   const loc = useLocation()
   const [open, setOpen] = useState(false)
+  // After a page opens the sidebar stays compact under a pointer still resting on it (the link just
+  // clicked), until the pointer comes back or the keyboard moves into it: the new page is not covered.
+  const [rest, setRest] = useState(true)
   const countsQ = useQuery({
     queryKey: ['nav-counts'],
     queryFn: () => apiGet<NavCounts>('/api/dashboard/counts'),
@@ -38,7 +51,10 @@ export function AppLayout() {
   }
 
   // The drawer closes on navigation and on Escape; the page does not scroll behind it.
-  useEffect(() => setOpen(false), [loc.pathname])
+  useEffect(() => {
+    setOpen(false)
+    setRest(true)
+  }, [loc.pathname])
   useEffect(() => {
     document.body.classList.toggle('drawer-open', open)
     if (!open) return
@@ -71,7 +87,7 @@ export function AppLayout() {
         </span>
       </header>
       {open && <div className="scrim" onClick={() => setOpen(false)} data-testid="scrim" />}
-      <aside className={'sidebar' + (open ? ' open' : '')} aria-label="Sidebar">
+      <aside className={'sidebar' + (open ? ' open' : '') + (rest ? ' rest' : '')} aria-label="Sidebar" onPointerEnter={() => setRest(false)} onFocus={(e) => keyboardFocus(e.target) && setRest(false)}>
         <div className="brand">
           <span className="mark" aria-hidden>
             <img src="/logo.png" alt="" />

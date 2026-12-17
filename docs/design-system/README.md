@@ -55,7 +55,7 @@ System font (`--font-family`); titles and big figures use `--font-display`. Size
 
 ## Layout
 
-Sidebar 76px (icons) on a computer; it opens to 248px over the page while the pointer is on it or the keyboard is in it (after `--sidebar-open-delay`), and never pushes the page. Content up to 1440px, 16px between cards. At 900px and below the sidebar is a drawer under a top bar. Spacing steps: 4, 8, 12, 16, 24, 32. Touch targets are 44px.
+Sidebar 76px (icons) on a computer; it opens to 248px over the page while the pointer is on it or the keyboard is in it (after `--sidebar-open-delay`), and never pushes the page. After a page opens it stays compact under a pointer still on it until the pointer comes back or Tab moves into it. Content up to 1440px, 16px between cards. At 900px and below the sidebar is a drawer under a top bar. Spacing steps: 4, 8, 12, 16, 24, 32. Touch targets are 44px.
 
 | Corner | Token |
 | --- | --- |

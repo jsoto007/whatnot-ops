@@ -85,19 +85,22 @@ test('phone: top bar, drawer navigation, and no page wider than the screen', asy
   expect(violations).toEqual([])
 })
 
-test('print: the page fills the paper, landscape or portrait, sidebar collapsed or open, and the footer stays off it', async ({ page }) => {
+test('print: the page fills the paper, landscape or portrait, sidebar compact or open, and the footer stays off it', async ({ page }) => {
   await signup(page)
   // Letter paper at 96 px per inch. Landscape is wider than the phone breakpoint, so the desktop
-  // grid applies there, and a collapsed sidebar (the default) once left the page in its 76 px column.
+  // grid applies there, and the compact sidebar once left the page in its 76 px column.
   const papers = { landscape: { width: 1056, height: 816 }, portrait: { width: 816, height: 1056 } }
   const seen: Record<string, unknown> = {}
   const wanted: Record<string, unknown> = {}
-  for (const sidebar of ['collapsed', 'expanded'] as const) {
+  for (const sidebar of ['compact', 'open'] as const) {
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.evaluate((v) => localStorage.setItem('wn.sidebar', v), sidebar)
     await page.reload()
     await expect(page.getByRole('contentinfo')).toBeVisible()
-    expect(await page.locator('.app').evaluate((el) => el.classList.contains('collapsed'))).toBe(sidebar === 'collapsed')
+    await page.mouse.move(900, 400)
+    if (sidebar === 'open') {
+      await page.mouse.move(40, 400)
+      await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(200)
+    }
     for (const [name, paper] of Object.entries(papers)) {
       await page.setViewportSize(paper)
       await page.emulateMedia({ media: 'print' })

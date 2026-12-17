@@ -61,6 +61,17 @@ test('the sidebar is icons only and opens over the page on hover: no toggle, not
   expect(localStorage.getItem('wn.sidebar')).toBeNull()
 })
 
+test('after a page opens the sidebar rests compact until the pointer comes back', () => {
+  const { container } = mount()
+  const sidebar = container.querySelector('.sidebar')!
+  expect(sidebar).toHaveClass('rest')
+  fireEvent.pointerEnter(sidebar)
+  expect(sidebar).not.toHaveClass('rest')
+  fireEvent.click(screen.getByRole('link', { name: 'Orders' }))
+  expect(screen.getByText('orders page')).toBeInTheDocument()
+  expect(sidebar).toHaveClass('rest')
+})
+
 test('the footer sits under the page, outside main, as its own landmark', () => {
   const { container } = mount()
   const footer = screen.getByRole('contentinfo')
