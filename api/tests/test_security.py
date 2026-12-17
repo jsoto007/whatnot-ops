@@ -1418,9 +1418,13 @@ def request_ip() -> str:
 def test_heavy_pages_are_rate_limited_per_person(client, monkeypatch):
     """B6: dashboards and order lists had no limit; a stolen session could loop them."""
     from app import auth as auth_mod
+    from app.services import ratelimit
 
     owner(client)
     monkeypatch.setattr(auth_mod, "HEAVY_READS_PER_MIN", 2)
+    # One window for all three: a minute boundary between them would start the count again.
+    window = ratelimit._window(60)
+    monkeypatch.setattr(ratelimit, "_window", lambda _seconds: window)
     codes = [client.get("/api/dashboard").status_code for _ in range(3)]
     assert codes == [200, 200, 429]
     assert client.get("/api/inventory").status_code == 200  # light reads are not counted
