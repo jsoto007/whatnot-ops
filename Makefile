@@ -40,6 +40,7 @@ lint:
 	cd web && npm run lint && npm run typecheck
 	cd extension && npm run lint && npm run typecheck
 	node scripts/third-party-licenses.mjs --check
+	python3 scripts/design_tokens.py --check
 
 test: db-url
 	cd api && $(PY)/pytest

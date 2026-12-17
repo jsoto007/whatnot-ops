@@ -79,7 +79,11 @@ export function Team() {
   const mayEdit = (u: User) => can('team.manage') && u.role !== 'owner' && !u.isAdmin && permissionSections.length > 0
   return (
     <section>
-      <h2>Team</h2>
+      <div className="page-head">
+        <div>
+          <h2>Team</h2>
+        </div>
+      </div>
       <table className="table">
         <thead>
           <tr>
@@ -156,7 +160,7 @@ export function Team() {
             </p>
           ) : (
             <Form
-              className="inline-form"
+              className="card inline-form"
               submitLabel="Send invite"
               onSubmit={async () => {
                 const r = await api<{ acceptUrl?: string; emailSent: boolean }>('POST', '/api/team/invites', { email, role })

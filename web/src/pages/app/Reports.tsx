@@ -24,11 +24,12 @@ export function Reports() {
   const mayDownload = can('money.prices') && can('money.totals')
   return (
     <section>
-      <h2>Reports</h2>
-      <p className="muted">
-        Excel workbooks with these sheets: sales by show, customers, products sold, inventory remaining, cancellations and failed
-        payments, revenue, fulfilment list, stock movements.
-      </p>
+      <div className="page-head">
+        <div>
+          <h2>Reports</h2>
+          <div className="sub">Excel workbooks with these sheets: sales by show, customers, products sold, inventory remaining, cancellations and failed payments, revenue, fulfilment list, stock movements.</div>
+        </div>
+      </div>
       {!mayDownload && (
         <p className="card muted" data-testid="reports-need-money">
           The workbooks are full of prices and sales totals. Ask the shop’s owner to let you see both to download them.

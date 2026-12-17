@@ -180,7 +180,7 @@ export function BuyerPage() {
       <p>
         <Link to="/app/buyers">← Buyers</Link>
       </p>
-      <div className="product-head">
+      <div className="page-head">
         <h2>
           {b.username} <FlagChip flag={b.flag} />
         </h2>

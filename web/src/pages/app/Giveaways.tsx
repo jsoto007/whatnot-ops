@@ -50,10 +50,12 @@ export function Giveaways() {
       <p>
         <Link to="/app/orders">← Orders</Link>
       </p>
-      <h2>Giveaways to assign</h2>
-      <p className="muted small">
-        Giveaways Whatnot lists for your shows. Say which product each one was: it leaves the shelf then, and prints on the buyer's slip. A giveaway is not a sale, so it is not in the sales numbers.
-      </p>
+      <div className="page-head">
+        <div>
+          <h2>Giveaways to assign</h2>
+          <div className="sub">Giveaways Whatnot lists for your shows. Say which product each one was: it leaves the shelf then, and prints on the buyer's slip. A giveaway is not a sale, so it is not in the sales numbers.</div>
+        </div>
+      </div>
       {error && <p className="form-error">{error}</p>}
       {q.data && rows.length === 0 && (
         <div className="empty">

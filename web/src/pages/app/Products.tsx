@@ -24,10 +24,14 @@ export function Products() {
   if (q.isError) return <p className="form-error">Could not load products.</p>
   return (
     <section>
-      <h2>Products</h2>
+      <div className="page-head">
+        <div>
+          <h2>Products</h2>
+        </div>
+      </div>
       {write && (
         <Form
-          className="inline-form"
+          className="card inline-form"
           submitLabel="Add product"
           onSubmit={async () => {
             await api('POST', '/api/products', {

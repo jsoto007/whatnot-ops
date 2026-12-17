@@ -148,7 +148,7 @@ function ShowList({ rows, total, listed }: { rows: ShowRow[]; total: number; lis
                     <b>{showTitle(g)}</b>
                     <span>{g.byReason.map(([r, n]) => `${REASON_LABEL[r] ?? 'Something to check'} (${n})`).join(' · ')}</span>
                   </span>
-                  <span className="attn-verb btn primary">{plural(g.count, 'decision', 'decisions')}</span>
+                  <span className="attn-verb btn tinted">{plural(g.count, 'decision', 'decisions')}</span>
                   <Icon name="chevron" className="attn-chev" size={18} />
                 </Link>
               </li>
