@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { ApiError } from './api'
-import { EMPTY, LETTERS, arrivals, codesOf, leftOf, leftOnUnit, nextLetter, payload, picksAsked, type DraftUnit, type LayoutSpot } from './shelves'
+import { EMPTY, LETTERS, arrivals, codesOf, leftOf, leftOnUnit, nextLetter, payload, picksASpot, picksAsked, type DraftUnit, type LayoutSpot } from './shelves'
 
 const cell = (skuId: number | null, quantity: number | null = null) => ({ ...EMPTY, skuId, quantity })
 
@@ -94,4 +94,17 @@ describe('how a spot reads on the live board', () => {
     const unit = { letter: 'A', shelves: [[at(6), { ...at(5), spot: 'A2' }], [{ ...at(null), spot: 'A3' }]] }
     expect(leftOnUnit(unit, { A1: 2, A2: 9, A3: 4 })).toBe(4)
   })
+})
+
+describe('picksASpot', () => {
+  test.each([
+    ['I pick A24', true],
+    ['b4 please', true],
+    ['A24 a24', true],
+    ['B4 or C9', false],
+    ['nice hit!', false],
+    ['#520 sold', false],
+    ['B2B shipping?', false],
+    ['size A1234', false],
+  ])('%s → %s', (text, want) => expect(picksASpot(text)).toBe(want))
 })

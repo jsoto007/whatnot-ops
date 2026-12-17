@@ -98,6 +98,7 @@
   --content-max: 1440px;
   --motion: 160ms ease;
   --ease-glass: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --sidebar-open-delay: 120ms;
   --press-scale: 0.97;
   --press-dim: 0.93;
   --font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, 'Segoe UI', sans-serif;

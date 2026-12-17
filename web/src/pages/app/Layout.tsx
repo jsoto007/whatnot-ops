@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
@@ -11,14 +11,13 @@ import { roleLabel } from '../../lib/labels'
 import { UpdateBanner } from './settings/UpdateExtension'
 import { WhatnotBanner } from './settings/WhatnotConnection'
 
-const STORAGE_KEY = 'wn.sidebar'
-
-/** Icons only until someone opens it; their choice is remembered. */
-function readCollapsed(): boolean {
+/** Focus the keyboard moved (Tab), not a press: a press must not open the sidebar under the
+ *  pointer between button down and up, or the click lands on what moved there. */
+function keyboardFocus(el: Element): boolean {
   try {
-    return localStorage.getItem(STORAGE_KEY) !== 'expanded'
+    return el.matches(':focus-visible')
   } catch {
-    return true
+    return false
   }
 }
 
@@ -26,8 +25,10 @@ export function AppLayout() {
   const { me, can, logout } = useAuth()
   const nav = useNavigate()
   const loc = useLocation()
-  const [collapsed, setCollapsed] = useState(readCollapsed)
   const [open, setOpen] = useState(false)
+  // After a page opens the sidebar stays compact under a pointer still resting on it (the link just
+  // clicked), until the pointer comes back or the keyboard moves into it: the new page is not covered.
+  const [rest, setRest] = useState(true)
   const countsQ = useQuery({
     queryKey: ['nav-counts'],
     queryFn: () => apiGet<NavCounts>('/api/dashboard/counts'),
@@ -49,19 +50,11 @@ export function AppLayout() {
     return null
   }
 
-  const toggleCollapsed = useCallback(() => {
-    setCollapsed((c) => {
-      try {
-        localStorage.setItem(STORAGE_KEY, c ? 'expanded' : 'collapsed')
-      } catch {
-        /* private mode */
-      }
-      return !c
-    })
-  }, [])
-
   // The drawer closes on navigation and on Escape; the page does not scroll behind it.
-  useEffect(() => setOpen(false), [loc.pathname])
+  useEffect(() => {
+    setOpen(false)
+    setRest(true)
+  }, [loc.pathname])
   useEffect(() => {
     document.body.classList.toggle('drawer-open', open)
     if (!open) return
@@ -77,8 +70,10 @@ export function AppLayout() {
     .slice(0, 2)
     .toUpperCase()
 
+  // On a computer the sidebar is icons only and opens over the page while the pointer is on it
+  // (or the keyboard is in it); on a phone it is the drawer.
   return (
-    <div className={'app' + (collapsed ? ' collapsed' : '')}>
+    <div className="app">
       <header className="topbar">
         <button className="icon-btn" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)} data-testid="open-menu">
           <Icon name="menu" size={22} />
@@ -92,7 +87,7 @@ export function AppLayout() {
         </span>
       </header>
       {open && <div className="scrim" onClick={() => setOpen(false)} data-testid="scrim" />}
-      <aside className={'sidebar' + (open ? ' open' : '')} aria-label="Sidebar">
+      <aside className={'sidebar' + (open ? ' open' : '') + (rest ? ' rest' : '')} aria-label="Sidebar" onPointerEnter={() => setRest(false)} onFocus={(e) => keyboardFocus(e.target) && setRest(false)}>
         <div className="brand">
           <span className="mark" aria-hidden>
             <img src="/logo.png" alt="" />
@@ -115,7 +110,7 @@ export function AppLayout() {
                 {items.map((s) => {
                   const b = badge(s.to)
                   return (
-                    <NavLink key={s.to} to={s.to} end={s.end} title={collapsed ? s.label : undefined} className={({ isActive }) => (isActive ? 'active' : '')}>
+                    <NavLink key={s.to} to={s.to} end={s.end} className={({ isActive }) => (isActive ? 'active' : '')}>
                       <span className="nav-ico">
                         <Icon name={s.icon} />
                         {b && <span className={'nav-dot ' + b.tone} aria-hidden />}
@@ -149,10 +144,6 @@ export function AppLayout() {
             <Icon name="logout" />
           </button>
         </div>
-        <button className="collapse-btn" onClick={toggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} data-testid="collapse-sidebar">
-          <Icon name="chevron" size={16} />
-          <span className="label">Collapse</span>
-        </button>
       </aside>
       <div className="main-col">
         <main className="content">

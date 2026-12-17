@@ -699,9 +699,11 @@ commands.
   colour: two colours, or a colour on a line with two spots, stay open.
 - **The Shows list** hides a show with no chat and no sale that started over 12 hours ago
   (`empty` on `GET /api/shows`; "Show them" brings them back). A show made from Whatnot's
-  orders with sales is never hidden. The Messages tab marks in soft green the line where a
-  winner picked a product (`shelves.picked_lines`, `GET /api/shows/:id/messages/picks`:
-  the latest own line naming one spot laid out with a product, as Review suggests it).
+  orders with sales is never hidden. Every chat view (the Messages tab, a win's chat, Review)
+  marks in light green a line where a buyer picked a spot: any viewer's line naming exactly
+  one shelf spot ("I pick A24", `web/src/lib/shelves.ts::picksASpot`, never a host or platform
+  line), plus on the Messages tab the server's picks (`shelves.picked_lines`, `GET
+  /api/shows/:id/messages/picks`). Display only: it names, holds or moves nothing.
 - **Numbers.** Dashboard tiles and the Excel sheets both read
   `services/dashboard.py`; add a metric there, never inline in a route or
   the workbook builder. The gifts tile counts Whatnot's giveaway orders for a

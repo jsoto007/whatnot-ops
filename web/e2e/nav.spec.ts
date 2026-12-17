@@ -16,25 +16,29 @@ async function signup(page: Page) {
   await expect(page).toHaveURL(/\/app$/)
 }
 
-test('desktop: the sidebar starts as icons, opens, and remembers the choice after a reload', async ({ page }) => {
+test('desktop: the sidebar is icons only and opens over the page while the pointer is on it', async ({ page }) => {
   await signup(page)
   const orders = page.getByRole('link', { name: 'Orders' })
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
+  const width = () => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)
+  const contentLeft = () => page.locator('main.content').evaluate((el) => el.getBoundingClientRect().left)
+  await page.mouse.move(900, 400)
   await expect(orders).toBeVisible()
   await expect(orders.locator('.label')).toBeHidden()
-  await expect(orders).toHaveAttribute('title', 'Orders')
-  // the grid track animates for 380 ms
-  await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(80)
-  await page.getByTestId('collapse-sidebar').click()
-  await expect(page.locator('.app')).not.toHaveClass(/collapsed/)
+  await expect.poll(width).toBeLessThan(80)
+  const left = await contentLeft()
+  await page.locator('.sidebar').hover()
   await expect(orders.locator('.label')).toBeVisible()
-  await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(200)
-  await page.reload()
-  await expect(page.locator('.app')).not.toHaveClass(/collapsed/)
-  await page.getByTestId('collapse-sidebar').click()
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
-  await page.reload()
-  await expect(page.locator('.app')).toHaveClass(/collapsed/)
+  // the width animates for 380 ms after a short wait
+  await expect.poll(width).toBeGreaterThan(200)
+  // It opens over the page: the page does not move.
+  expect(await contentLeft()).toBe(left)
+  await page.mouse.move(900, 400)
+  await expect.poll(width).toBeLessThan(80)
+  await expect(orders.locator('.label')).toBeHidden()
+  // The keyboard opens it too.
+  await page.locator('main.content').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Shift+Tab')
+  await expect.poll(width).toBeGreaterThan(200)
 })
 
 test('phone: top bar, drawer navigation, and no page wider than the screen', async ({ page }) => {
@@ -81,19 +85,22 @@ test('phone: top bar, drawer navigation, and no page wider than the screen', asy
   expect(violations).toEqual([])
 })
 
-test('print: the page fills the paper, landscape or portrait, sidebar collapsed or open, and the footer stays off it', async ({ page }) => {
+test('print: the page fills the paper, landscape or portrait, sidebar compact or open, and the footer stays off it', async ({ page }) => {
   await signup(page)
   // Letter paper at 96 px per inch. Landscape is wider than the phone breakpoint, so the desktop
-  // grid applies there, and a collapsed sidebar (the default) once left the page in its 76 px column.
+  // grid applies there, and the compact sidebar once left the page in its 76 px column.
   const papers = { landscape: { width: 1056, height: 816 }, portrait: { width: 816, height: 1056 } }
   const seen: Record<string, unknown> = {}
   const wanted: Record<string, unknown> = {}
-  for (const sidebar of ['collapsed', 'expanded'] as const) {
+  for (const sidebar of ['compact', 'open'] as const) {
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.evaluate((v) => localStorage.setItem('wn.sidebar', v), sidebar)
     await page.reload()
     await expect(page.getByRole('contentinfo')).toBeVisible()
-    expect(await page.locator('.app').evaluate((el) => el.classList.contains('collapsed'))).toBe(sidebar === 'collapsed')
+    await page.mouse.move(900, 400)
+    if (sidebar === 'open') {
+      await page.mouse.move(40, 400)
+      await expect.poll(() => page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(200)
+    }
     for (const [name, paper] of Object.entries(papers)) {
       await page.setViewportSize(paper)
       await page.emulateMedia({ media: 'print' })

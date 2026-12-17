@@ -10,6 +10,7 @@ import { fmtLongDate, plural } from '../../lib/format'
 import { PAID_ON_RETRY_WORDS, giftGivenWords, pickWords, reviewSourceLabel } from '../../lib/labels'
 import { groupByShow, NO_SHOW, reasonKey, type ShowGroup } from '../../lib/reviewGroups'
 import { invalidateSales } from '../../lib/invalidate'
+import { picksASpot } from '../../lib/shelves'
 
 /** A SKU as the picker lists it: with its product's name (the chat names come along from /api/products). */
 type ReviewSku = Sku & { productName: string }
@@ -280,7 +281,7 @@ function Item({ item, skus, onDone }: { item: ReviewItem; skus: ReviewSku[]; onD
       {item.context.length > 0 && (
         <div className="chat small">
           {item.context.filter((c) => !item.message || Math.abs(c.seq - item.message.seq) <= 2).map((c) => (
-            <div className={'chat-line' + (item.message && c.seq === item.message.seq ? ' hit' : '')} key={c.seq}>
+            <div className={'chat-line' + (item.message && c.seq === item.message.seq ? ' hit' : '') + (c.username && picksASpot(c.body) ? ' picked' : '')} key={c.seq}>
               <span className="t">#{c.seq}</span>
               <span className="u">{c.username}</span>
               <span>{c.body}</span>
