@@ -339,6 +339,42 @@ test('a board that cannot refresh says its counts are old instead of keeping the
   }
 })
 
+test('anyone puts the shelves full screen, show or not, and edits stay on screen', async () => {
+  mount({ version: 3 })
+  fireEvent.click(await screen.findByRole('button', { name: 'Enter full screen' }))
+  const page = screen.getByTestId('shelf-editor')
+  expect(page).toHaveClass('bp-full')
+  // Still the same page: a unit added here is there after leaving.
+  fireEvent.click(screen.getByRole('button', { name: '+ Add unit' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
+  expect(page).not.toHaveClass('bp-full')
+  expect(screen.getByRole('region', { name: 'Unit B' })).toBeInTheDocument()
+  expect(screen.getByTestId('shelf-version')).toHaveTextContent('NOT SAVED')
+})
+
+test('Escape leaves full screen, but closes a menu or dialog on top of the shelves first', async () => {
+  mount({ version: 3 })
+  fireEvent.click(await screen.findByRole('button', { name: 'Enter full screen' }))
+  const page = screen.getByTestId('shelf-editor')
+  fireEvent.click(screen.getByRole('button', { name: 'More for unit A' }))
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Move left' }), { key: 'Escape' })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(page).toHaveClass('bp-full')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy units…' }))
+  fireEvent.keyDown(await screen.findByRole('dialog', { name: 'Copy shelving units' }), { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(page).toHaveClass('bp-full')
+  fireEvent.keyDown(page, { key: 'Escape' })
+  expect(page).not.toHaveClass('bp-full')
+})
+
+test('leaving the browser\'s own full screen (its Escape) puts the page back', async () => {
+  mount({ version: 3 }, { canEdit: false })
+  fireEvent.click(await screen.findByRole('button', { name: 'Enter full screen' }))
+  fireEvent(document, new Event('fullscreenchange'))
+  expect(screen.getByRole('button', { name: 'Enter full screen' })).toBeInTheDocument()
+})
+
 test('with no show on now there is no board to open', async () => {
   mount({ version: 3 })
   await screen.findByTestId('shelf-version')

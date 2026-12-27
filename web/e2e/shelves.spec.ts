@@ -60,6 +60,14 @@ test('a show on air takes every save; a save that changes a pick a winner typed 
   await page.getByRole('button', { name: 'Save shelves' }).click()
   await expect(page.getByTestId('shelf-version')).toHaveText('SAVED · V1')
 
+  // The shelves themselves go full screen, no show needed, and stay editable there.
+  await page.getByRole('button', { name: 'Enter full screen' }).click()
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute('data-testid'))).toBe('shelf-editor')
+  await expect(page.getByRole('button', { name: 'Save shelves' })).toBeVisible()
+  await page.getByRole('button', { name: 'Exit full screen' }).click()
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  await expect(page.getByRole('button', { name: 'Enter full screen' })).toBeVisible()
+
   // On air: a win, and the winner types the spot they want.
   const key = await connectLaptop(page, request)
   const res = await request.post('/api/ingest', {
