@@ -43,7 +43,9 @@ test('a show still on has no score, and missed wins that are not known are said 
 
 test('missed wins that are not known are never shown as none', async () => {
   mount({ ...base, clean: false, missed: null })
-  expect(await screen.findByTestId('show-score')).toHaveTextContent('Missed wins are not known')
+  const card = await screen.findByTestId('show-score')
+  expect(card).toHaveTextContent('Missed wins are not known')
+  expect(card).toHaveTextContent('of the wins recorded here read right')
 })
 
 test('a show with no win shows nothing', async () => {

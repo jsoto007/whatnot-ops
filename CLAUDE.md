@@ -727,8 +727,9 @@ commands.
   app read right with nobody correcting it. Derived on every read, never stored, no money. Every
   win is in exactly one group (`auto`, `confirmed`: a person accepted the product suggested,
   `byHand`, `waiting`, `leftUnnamed`); paid Whatnot orders with no sale here are `missed`, None
-  (never 0) until the orders were read in full after the end and applied. No percent while the
-  show is on. A person's decision is a Review item with `resolved_by_id` or a product change in
+  (never 0) until the orders were read in full after the end and applied. While it is None
+  the percent is only of the wins recorded here and both screens say so. No percent while the
+  show is on (or never aired on Whatnot). A person's decision is a Review item with `resolved_by_id` or a product change in
   the audit log: a new way for a person to correct a win must leave one of those, and a new
   Review reason that is only news for the packer goes in `_NOT_ABOUT_THE_READING`. Stock a count
   corrected is told beside the score, never in it. "Clean" is what stage 10 of the plan waits for.

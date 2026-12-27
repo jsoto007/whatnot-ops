@@ -13,7 +13,7 @@ function ScoreCell({ score }: { score?: ShowScore }) {
   if (score.percent === null) return <span className="muted small">not over yet</span>
   return (
     <>
-      {score.clean && <span className="status paid">Clean</span>} {score.percent}%
+      {score.clean && <span className="status paid">Clean</span>} {score.percent}%{score.missed === null && <span className="muted small"> of recorded wins</span>}
     </>
   )
 }

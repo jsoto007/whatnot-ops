@@ -86,7 +86,7 @@ def of_shows(shows: list[Show]) -> dict[int, dict | None]:
     ids = [s.id for s in shows]
     if not ids:
         return {}
-    ended = _ended(shows)
+    finished, ended = _ended(shows)
     wins = dict(
         db.session.execute(
             select(Sale.show_id, func.count())
@@ -108,9 +108,10 @@ def of_shows(shows: list[Show]) -> dict[int, dict | None]:
         # Whatever nobody touched and nothing asks about is the app's own work.
         auto = n - sum(g.values())
         total = n + (gone or 0)
-        over = show.id in ended
+        over = show.id in finished
         out[show.id] = {
             "over": over,
+            # Only of the wins recorded here while `missed` is None: the screens say so.
             "percent": 100 * (auto + g[CONFIRMED]) // total if over else None,
             # Nothing was, or still is, to put right by hand. Never said while Whatnot's own
             # list of the show's orders has not been held against the sales.
@@ -132,9 +133,11 @@ def of_shows(shows: list[Show]) -> dict[int, dict | None]:
     return out
 
 
-def _ended(shows: list[Show]) -> dict[int, datetime]:
-    """Show id → when it ended, for the shows that are over. Whatnot's show decides
-    (`showend`); a recording tied to none is over once its chat went quiet."""
+def _ended(shows: list[Show]) -> tuple[set[int], dict[int, datetime]]:
+    """The ids of the shows that are over, and show id → when it ended, once that moment is
+    known and has passed (a show Whatnot calls ended with no end time is over before it).
+    Whatnot's show decides (`showend`: one scheduled or cancelled there is never over); only a
+    recording tied to none is over once its chat went quiet."""
     from .whatnot import showend
 
     now = datetime.now(UTC)
@@ -145,16 +148,21 @@ def _ended(shows: list[Show]) -> dict[int, datetime]:
         else {}
     )
     found = showend.endings(linked.values(), now)
-    out = {}
+    over: set[int] = set()
+    ended: dict[int, datetime] = {}
     for show in shows:
         ws = linked.get(show.whatnot_show_id)
-        if ws is not None and ws.status in showend.AIRED:
-            at = showend.passed(found[id(ws)], now)
-            if at is not None:
-                out[show.id] = at
-        elif show.updated_at < now - QUIET:
-            out[show.id] = show.updated_at
-    return out
+        if ws is not None:
+            ending = found[id(ws)]
+            if ending.over:
+                over.add(show.id)
+            at = showend.passed(ending, now)
+        else:
+            at = show.updated_at if show.updated_at < now - QUIET else None
+        if at is not None:
+            over.add(show.id)
+            ended[show.id] = at
+    return over, ended
 
 
 def _groups(shows: list[Show]) -> tuple[dict[int, Counter], Counter]:

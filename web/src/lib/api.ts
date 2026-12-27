@@ -753,7 +753,7 @@ export interface Overview {
 /** How well the app read a show (api services/show_score.py). Every win is in one group. */
 export interface ShowScore {
   over: boolean
-  /** null while the show is on. */
+  /** null while the show is on. Only of the wins recorded here while `missed` is null. */
   percent: number | null
   /** Nothing to put right by hand, checked against Whatnot's own orders. */
   clean: boolean

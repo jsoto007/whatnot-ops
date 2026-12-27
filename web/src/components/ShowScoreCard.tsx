@@ -32,7 +32,7 @@ export function ShowScoreCard({ showId }: { showId: string }) {
         {s.percent !== null && <span className="show-score-value">{s.percent}%</span>}
         <div>
           <h3>
-            {s.percent !== null ? 'of wins read right' : 'Show score'} {s.clean && <span className="status paid">Clean show</span>}
+            {s.percent === null ? 'Show score' : s.missed === null ? 'of the wins recorded here read right' : 'of wins read right'} {s.clean && <span className="status paid">Clean show</span>}
           </h3>
           <div className="muted small">{s.over ? `${plural(total, 'win', 'wins')}. Cancelled and declined ones are not counted.` : 'The score is worked out once the show is over. So far:'}</div>
         </div>

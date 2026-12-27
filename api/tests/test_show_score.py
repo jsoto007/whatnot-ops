@@ -18,6 +18,7 @@ from app.models import (
     Sale,
     SaleStatus,
     Show,
+    WhatnotShow,
 )
 from app.services import inventory, pipeline, show_score
 from app.services import orders as order_service
@@ -233,6 +234,32 @@ def test_orders_never_applied_or_not_read_in_full_say_nothing_about_what_was_mis
     assert score(app, shop["show"])["missed"] is None
     wo.read(app, shop)  # read in full, and only compared: no order is tied to a sale yet
     assert score(app, shop["show"])["missed"] is None
+
+
+def whatnot_says(app, shop, **values):
+    wo.read(app, shop, orders=False)  # matches the recording to its Whatnot show
+    with app.app_context():
+        db.session.execute(
+            update(WhatnotShow).where(WhatnotShow.whatnot_id == shop["wshow"]).values(**values)
+        )
+        db.session.commit()
+
+
+def test_a_show_whatnot_calls_ended_with_no_end_time_is_over_at_once(app, shop):
+    wins(app, shop, "Red bundle")
+    whatnot_says(app, shop, status="ended", ended_at=None)
+    s = score(app, shop["show"])
+    # Over before its 12-hour end came; what was missed waits for that end.
+    assert (s["over"], s["percent"], s["missed"], s["clean"]) == (True, 100, None, False)
+
+
+@pytest.mark.parametrize("status", ["scheduled", "cancelled"])
+def test_a_show_that_never_aired_on_whatnot_is_never_over(app, shop, status):
+    wins(app, shop, "Red bundle")
+    whatnot_says(app, shop, status=status, ended_at=None)
+    over(app, shop["show"])
+    s = score(app, shop["show"])
+    assert (s["over"], s["percent"]) == (False, None)
 
 
 # ---------- stock ----------
