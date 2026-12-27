@@ -106,7 +106,7 @@ Never stack two. Escape and the close button both close.
 
 ## Lists, status and empty screens
 
-A table is a frosted card with hairline rows. On a narrow screen the Orders and dashboard show lists become cards; other tables scroll sideways. Status is `.status` or `.pill` with words. An empty screen is `.empty`: what this is, one line, one action.
+A table is a frosted card with hairline rows. On a narrow screen the Orders and dashboard show lists become cards; other tables scroll sideways. Status is `.status` or `.pill` with words. A whole split into parts (sales by status, the show score) is `.statusbar`: one bar, then every part's count in words. An empty screen is `.empty`: what this is, one line, one action.
 
 ## Long text (the overflow rule)
 

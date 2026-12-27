@@ -5,6 +5,7 @@ import { useAuth } from '../../auth/useAuth'
 import { DeleteLaptopData } from '../../components/DeleteLaptopData'
 import { MergeShows } from '../../components/MergeShows'
 import { LiveGaps } from '../../components/LiveGaps'
+import { ShowScoreCard } from '../../components/ShowScoreCard'
 import { api, apiGet, money, type ChatMessage, type LiveGap, type ParseStats, type ParsedEvent, type Sale, type SaleChatLine, type SaleProduct, type SaleMode, type SaleStatus, type Show, type ShowSplit, type ShowTiles, type TopBuyer, type TopSku, type WalkAway, type WhatnotRecap as WhatnotRecapData } from '../../lib/api'
 import { fmtLongDate, fmtShopClock, fmtShopTime, plural } from '../../lib/format'
 import { SALE_MODE_LABEL, lotLabel, otherAccountWords, saleLabel, saleTypeLabel, saleModeHelp, saleModeLabel } from '../../lib/labels'
@@ -191,6 +192,7 @@ export function ShowDetail() {
       {t && <Kpis t={t} label="This show" />}
       {list.length > 0 && <SaleStatusBar counts={counts} />}
       {t && <Tally t={t} />}
+      <ShowScoreCard showId={id} />
       {t && s && <NextSteps t={t} counts={counts} walkaways={walkaways.length} showId={id} canReconcile={can('orders.reconcile')} canReview={can('review.act')} onTab={setTab} />}
 
       <div className="tabs" role="tablist">

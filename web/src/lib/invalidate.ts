@@ -2,7 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 
 /** Everything a sale, order or stock change can alter. Match is on the first key segment, so every show / order id is covered. */
 const SALES_KEYS = new Set([
-  'shows', 'show', 'show-dashboard', 'sales', 'orders', 'order', 'buyer', 'buyers', 'pick-list', 'order-slips', 'shipping',
+  'shows', 'show', 'show-dashboard', 'show-score', 'show-scores', 'sales', 'orders', 'order', 'buyer', 'buyers', 'pick-list', 'order-slips', 'shipping',
   'whatnot-orders', 'review', 'giveaways', 'shelves', 'inventory', 'inventory-activity', 'movements', 'products', 'dashboard',
   'nav-counts', 'events', 'messages', 'whatnot-catalog', 'whatnot-ledger', 'whatnot-shows', 'audit', 'buyer-flags',
 ])
@@ -38,6 +38,6 @@ export function invalidateShelves(qc: QueryClient) {
  * that show, and nothing else. Never the pulse itself, never another show's keys.
  */
 export function invalidateShowPage(qc: QueryClient, showId: string) {
-  const keys = new Set(['show', 'show-dashboard', 'sales', 'events'])
+  const keys = new Set(['show', 'show-dashboard', 'show-score', 'sales', 'events'])
   return qc.invalidateQueries({ predicate: (q) => keys.has(String(q.queryKey[0])) && q.queryKey[1] === showId })
 }

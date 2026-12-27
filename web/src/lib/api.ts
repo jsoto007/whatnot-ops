@@ -750,6 +750,27 @@ export interface Overview {
 }
 
 /** A show as Whatnot has it. `id` is this app's id for it. */
+/** How well the app read a show (api services/show_score.py). Every win is in one group. */
+export interface ShowScore {
+  over: boolean
+  /** null while the show is on. */
+  percent: number | null
+  /** Nothing to put right by hand, checked against Whatnot's own orders. */
+  clean: boolean
+  wins: number
+  auto: number
+  confirmed: number
+  byHand: number
+  waiting: number
+  leftUnnamed: number
+  /** Paid orders on Whatnot with no sale here; null: not known. */
+  missed: number | null
+  wrongSuggestion: number
+  /** Wins the recorded chat never showed; null: no chat was recorded. */
+  notInChat: number | null
+  stockOff: { products: number; units: number } | null
+}
+
 export interface WhatnotShowInfo {
   id: number
   title: string
