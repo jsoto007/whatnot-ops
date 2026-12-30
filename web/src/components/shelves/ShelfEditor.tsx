@@ -68,6 +68,9 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const [params, setParams] = useSearchParams()
   const boardOpen = params.get('board') === '1'
   const board = useRef<HTMLElement>(null)
+  // This page itself, full screen: the same shelves, still editable, without the app's menu.
+  const [full, setFull] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
 
   const layout = read.data?.layout
   const wins = read.data?.hasWins ?? false
@@ -85,6 +88,36 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
     board.current?.querySelector<HTMLButtonElement>(`[data-grip="${refocus}"]`)?.focus()
     setRefocus(null)
   }, [refocus, units])
+
+  useEffect(() => {
+    if (!full) return
+    // The browser left its own full screen (Escape, F11): the page goes back too.
+    const onChange = () => {
+      if (!document.fullscreenElement) setFull(false)
+    }
+    // Where the browser has none (iPhone) the page covers the window instead, and Escape is ours,
+    // unless something open on top of the shelves takes it.
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.fullscreenElement) return
+      if (root.current?.querySelector('[aria-modal="true"]')) return
+      setFull(false)
+    }
+    document.addEventListener('fullscreenchange', onChange)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [full])
+
+  const toggleFull = () => {
+    if (full) {
+      if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined)
+    } else {
+      root.current?.requestFullscreen?.().catch(() => undefined)
+    }
+    setFull(!full)
+  }
 
   const edit = (change: (units: DraftUnit[]) => void) => {
     if (!layout) return
@@ -151,6 +184,10 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
           <span className={'bp-chip' + (dirty ? ' unsaved' : '')} data-testid="shelf-version">
             {dirty ? 'NOT SAVED' : `SAVED · V${layout.version}`}
           </span>
+          <button type="button" className="bp-btn" onClick={toggleFull}>
+            <FullScreenIcon exit={full} />
+            {full ? 'Exit full screen' : 'Enter full screen'}
+          </button>
           {onNow.length > 0 && (
             <button type="button" className="bp-btn" onClick={() => setParams({ board: '1' })}>
               <FullScreenIcon />
@@ -179,7 +216,7 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
 
   if (read.isPending || read.isError || !layout) {
     return (
-      <div className="blueprint" data-testid="shelf-editor">
+      <div className={'blueprint' + (full ? ' bp-full' : '')} ref={root} data-testid="shelf-editor">
         {head}
         {read.isPending ? <p className="bp-empty">Loading the shelves…</p> : <p className="bp-error">{(read.error as Error | null)?.message ?? 'Could not load the shelves.'}</p>}
       </div>
@@ -250,7 +287,7 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
   const spot = pos ? { code: codesOf(units[pos.u])[pos.s][pos.i], unit: units[pos.u], ...pos } : null
 
   return (
-    <div className="blueprint" data-testid="shelf-editor">
+    <div className={'blueprint' + (full ? ' bp-full' : '')} ref={root} data-testid="shelf-editor">
       {head}
 
       {wins && (
@@ -326,7 +363,16 @@ export function ShelfEditor({ canEdit }: { canEdit: boolean }) {
                           <DotsIcon />
                         </button>
                         {menu === unit.letter && (
-                          <ul className="bp-menu" role="menu" aria-label={`Unit ${unit.letter}`} onKeyDown={(e) => e.key === 'Escape' && setMenu(null)}>
+                          <ul
+                            className="bp-menu"
+                            role="menu"
+                            aria-label={`Unit ${unit.letter}`}
+                            onKeyDown={(e) => {
+                              if (e.key !== 'Escape') return
+                              e.preventDefault()
+                              setMenu(null)
+                            }}
+                          >
                             {(
                               [
                                 ['Move left', () => moveUnit(u, u - 1), u > 0, false],
@@ -723,10 +769,10 @@ function PlusIcon({ size }: { size: number }) {
     </svg>
   )
 }
-function FullScreenIcon() {
+function FullScreenIcon({ exit = false }: { exit?: boolean }) {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+      <path d={exit ? 'M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4' : 'M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4'} />
     </svg>
   )
 }

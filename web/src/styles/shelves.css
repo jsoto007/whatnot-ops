@@ -291,9 +291,13 @@ button.bp-option:hover { border-color: var(--shelf-line-soft); background: var(-
   .bp-segment { flex-direction: column; }
 }
 
-/* ---------- the live board (full screen, the approved LiveBoard frame) ---------- */
+/* ---------- full screen: the page itself, and the live board ---------- */
+.blueprint.bp-full, .blueprint.bp-live { position: fixed; inset: 0; z-index: 60; overflow: auto; border-radius: 0; min-height: 0; }
+.bp-full .bp-intro { display: none; } /* the room goes to the shelves */
+.bp-full > * { flex: none; } /* scroll when the content is taller than the screen; never squash the shelves */
+
+/* ---------- the live board (the approved LiveBoard frame) ---------- */
 .blueprint.bp-live {
-  position: fixed; inset: 0; z-index: 60; overflow: auto; border-radius: 0; min-height: 0;
   padding: 36px 48px 40px; gap: 28px;
 }
 .bp-live-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; }
