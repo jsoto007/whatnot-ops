@@ -412,7 +412,7 @@ Built, in this order:
 
 The paths below are fallbacks from before the Seller API. They stay until **two real shows
 have run clean** with the shop connected, orders applied as they arrive, and nothing left
-to fix by hand afterwards. Removing them earlier would leave a show with no way to be
+to fix by hand afterwards (the show page's score says "Clean show"). Removing them earlier would leave a show with no way to be
 recorded if the connection fails.
 
 1. The Seller Hub Shipments scrape (`services/shipments.py`, `POST /api/ingest/shipments`,

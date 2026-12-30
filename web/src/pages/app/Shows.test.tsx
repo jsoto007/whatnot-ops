@@ -39,3 +39,29 @@ test('nothing is said when no show is empty', async () => {
   await screen.findByText('5')
   expect(screen.queryByTestId('empty-shows')).toBeNull()
 })
+
+test('each show says how much of it was read right, once it is known', async () => {
+  const score = { over: true, percent: 87, clean: false, missed: 1 }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url === '/api/shows') return json({ shows: [1, 2, 3, 4, 5].map((i) => show(i, { messageCount: 5 })) })
+      if (url === '/api/shows/scores') return json({ scores: { 1: score, 2: { ...score, percent: 100, clean: true, missed: 0 }, 3: { ...score, over: false, percent: null }, 4: { ...score, percent: 90, missed: null } } })
+      return json({ connected: false, live: [], upcoming: [] })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <Shows />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText(/87%/)).toBeInTheDocument()
+  expect(screen.getByTestId('score-2')).toHaveTextContent('Clean 100%')
+  expect(screen.getByTestId('score-3')).toHaveTextContent('not over yet')
+  // What was missed is not known: the share is only of the wins recorded here, and says so.
+  expect(screen.getByTestId('score-4')).toHaveTextContent('90% of recorded wins')
+  expect(screen.getByTestId('score-1')).not.toHaveTextContent('recorded')
+  expect(screen.getByTestId('score-5')).toHaveTextContent('—')
+})

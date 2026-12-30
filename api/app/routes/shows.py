@@ -35,6 +35,7 @@ from ..services import (
     shelves,
     show_merge,
     show_pulse,
+    show_score,
 )
 from ..services.whatnot import WhatnotError, connection, showend
 from ..services.whatnot import catalog as whatnot_catalog
@@ -184,6 +185,23 @@ def list_shows():
             ]
         }
     )
+
+
+@bp.get("/scores")
+@require("shows.view", heavy=True)
+def list_scores():
+    """How well the newest shows were read (services/show_score.py), by show id. Apart from
+    the list itself, so the list never waits for it."""
+    return jsonify({"scores": show_score.latest(g.u.organization_id)})
+
+
+@bp.get("/<int:show_id>/score")
+@require("shows.view")
+def get_score(show_id: int):
+    show = _show_or_404(show_id)
+    if show is None:
+        return jsonify({"error": "show not found"}), 404
+    return jsonify({"score": show_score.of_show(show)})
 
 
 def _stats(show: Show) -> dict:

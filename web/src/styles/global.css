@@ -506,6 +506,11 @@ tr.short td { background: var(--tint-red-faint); }
 .statusbar .seg.cancelled, .statusbar .dot.cancelled { background: var(--red); }
 .statusbar-legend { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: var(--type-secondary-size); }
 .statusbar .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: 0; margin-right: 2px; }
+.show-score-head { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-3); }
+.show-score-head > div { min-width: 0; }
+.show-score-head h3 { margin: 0; }
+.show-score-value { font: var(--type-money); font-variant-numeric: tabular-nums; }
+.show-score-note { margin: var(--space-2) 0 0; }
 .next-steps { margin: var(--space-3) 0; padding: var(--space-4) var(--space-6); background: var(--tint-amber); border-color: var(--amber-edge); }
 .next-steps ul { margin: var(--space-1) 0 0; padding-left: 18px; }
 .next-steps li { margin: 2px 0; }
